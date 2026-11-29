@@ -41,10 +41,11 @@ type fixVia struct {
 
 // check is one preflight result.
 type check struct {
-	ID     string   `json:"id"`
-	Status string   `json:"status"`
-	Detail string   `json:"detail"`
-	Items  []string `json:"items,omitempty"`
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	Detail      string   `json:"detail"`
+	Items       []string `json:"items,omitempty"`
+	NonBlocking []string `json:"non_blocking,omitempty"`
 	// Untrusted is third-party text (e.g. attachment file names).
 	Untrusted []tool.Untrusted `json:"untrusted,omitempty"`
 	FixVia    *fixVia          `json:"fix_via,omitempty"`
@@ -74,9 +75,12 @@ type statusSnapshot struct {
 	// InFlight is the newest locked (submitted, unreleased) version of the
 	// platform, from the app's included versions; nil when none.
 	InFlight *tool.Resource
-	// KoreaAvailable reports South Korea availability; nil when unknown
-	// (only read when a Korea-only age rating question is unanswered).
-	KoreaAvailable *bool
+	// Regional availability; nil when unknown. Both use the same public list.
+	KoreaAvailable, ChinaAvailable *bool
+	// AvailabilityErr distinguishes an unreadable availability from a missing one.
+	AvailabilityErr string
+	// AppInfoEditable means appinfo_update accepts age-rating changes.
+	AppInfoEditable bool
 	// AppInfoLocs are the editable appInfo localizations (name, subtitle, privacy URL).
 	AppInfoLocs []tool.Resource
 	AgeRating   *tool.Resource
@@ -147,7 +151,7 @@ func runChecks(s *statusSnapshot) []check {
 			out = append(out, checkPendingDisplays(s), checkCPPKeywords(s))
 		}
 	}
-	out = append(out, checkAgeRating(s), checkAccessibility(s), checkContentRights(s), checkPricing(s), checkProducts(s), checkPrivacy(s))
+	out = append(out, checkAgeRating(s), checkAccessibility(s), checkContentRights(s), checkPricing(s), checkChinaCompliance(s), checkProducts(s), checkPrivacy(s))
 	if c, ok := checkMedicalDevice(s); ok {
 		out = append(out, c)
 	}
@@ -198,12 +202,22 @@ func (s *statusSnapshot) lockedState() string {
 	return ""
 }
 
+// prepareVersionFix keeps a requested new version in the follow-up call;
+// never suggest creating an existing version or one named "editable".
+func prepareVersionFix(s *statusSnapshot) *fixVia {
+	fix := fixTool("release_prepare")
+	if s.Version == nil && concreteVersion(s.VersionRef) {
+		fix.Args = map[string]any{"app": s.App.ID, "platform": string(s.Platform), "version": string(s.VersionRef)}
+	}
+	return fix
+}
+
 func checkVersion(s *statusSnapshot) check {
 	c := check{ID: "version"}
 	if s.Version == nil {
 		switch {
 		case concreteVersion(s.VersionRef):
-			c.Status, c.FixVia = statusBlock, fixTool("release_prepare")
+			c.Status, c.FixVia = statusBlock, prepareVersionFix(s)
 			c.Detail = fmt.Sprintf("version %s does not exist for %s", s.VersionRef, s.Platform)
 		case s.InFlight != nil:
 			c.Status = statusInfo
@@ -564,58 +578,72 @@ func koreaOnly(attr string) bool {
 	return strings.HasPrefix(a, "grac") || strings.HasPrefix(a, "korea")
 }
 
-// unansweredKorea lists the unanswered Korea-only questions of decl.
-func unansweredKorea(decl *tool.Resource) []string {
-	var out []string
-	if decl == nil {
-		return nil
-	}
-	for k, v := range decl.Attributes {
-		if v == nil && koreaOnly(k) && !slices.Contains(ageRatingOptional, k) {
-			out = append(out, k)
+func checkAgeRating(s *statusSnapshot) check {
+	c := ageRatingAnswers(s)
+	if c.Status == statusBlock || c.Status == statusWarn {
+		if releasePhase(s) == phaseMissing || !s.AppInfoEditable {
+			c.FixVia = prepareVersionFix(s)
+			c.Detail += "; prepare a new version with release_prepare, then answer with appinfo_update"
+		} else {
+			c.FixVia = fixTool("appinfo_update")
 		}
 	}
-	slices.Sort(out)
-	return out
+	if s.AgeTier != "" && s.LiveAgeTier != "" && s.AgeTier != s.LiveAgeTier {
+		c.Detail += fmt.Sprintf("; note: rating changes from %s (live) to %s", s.LiveAgeTier, s.AgeTier)
+	}
+	return c
 }
 
-func checkAgeRating(s *statusSnapshot) check {
-	c := check{ID: "age_rating", FixVia: fixTool("appinfo_update")}
+func ageRatingAnswers(s *statusSnapshot) check {
+	c := check{ID: "age_rating"}
 	if s.AgeRating == nil {
 		c.Status, c.Detail = statusBlock, "no age rating declaration"
 		return c
 	}
-	general := 0
+	var korea []string
 	for k, v := range s.AgeRating.Attributes {
-		if v == nil && !slices.Contains(ageRatingOptional, k) {
+		if v != nil || slices.Contains(ageRatingOptional, k) {
+			continue
+		}
+		if koreaOnly(k) {
+			korea = append(korea, k)
+		} else {
 			c.Items = append(c.Items, k)
-			if !koreaOnly(k) {
-				general++
-			}
 		}
 	}
 	slices.Sort(c.Items)
-	korea := len(c.Items) - general
+	slices.Sort(korea)
 	semantic := ageRatingSemantics(s.AgeRating)
 	switch {
-	case general > 0:
-		c.Status, c.Detail = statusBlock, fmt.Sprintf("%d age rating question(s) unanswered; Apple refuses the submission until they are answered", general)
+	case len(c.Items) > 0:
+		c.Status, c.Detail = statusBlock, fmt.Sprintf("%d age rating question(s) unanswered; Apple refuses the submission until they are answered", len(c.Items))
+		c.NonBlocking = semantic
 	case len(semantic) > 0:
 		c.Status, c.Detail = statusWarn, "age rating answers are inconsistent with the 2025 questionnaire"
-	case korea > 0 && s.KoreaAvailable != nil && *s.KoreaAvailable:
-		c.Status, c.Detail = statusWarn, fmt.Sprintf("%d Korea (GRAC) age rating question(s) unanswered; required because the app is available in South Korea", korea)
-	case korea > 0:
-		c.Status, c.FixVia = statusInfo, nil
-		c.Detail = fmt.Sprintf("%d Korea (GRAC) age rating question(s) unanswered; needed only if the app is offered in South Korea, which it is not", korea)
-		if s.KoreaAvailable == nil {
-			c.Detail = fmt.Sprintf("%d Korea (GRAC) age rating question(s) unanswered; needed only for South Korea (availability unknown)", korea)
-		}
+		c.Items = semantic
 	default:
-		c.Status, c.Detail, c.FixVia = statusOK, "age rating declaration complete", nil
+		c.Status, c.Detail = statusOK, "age rating declaration complete"
 	}
-	c.Items = append(c.Items, semantic...)
-	if s.AgeTier != "" && s.LiveAgeTier != "" && s.AgeTier != s.LiveAgeTier {
-		c.Detail += fmt.Sprintf("; note: rating changes from %s (live) to %s", s.LiveAgeTier, s.AgeTier)
+	if len(korea) > 0 {
+		status, reason := statusInfo, "needed only for South Korea (availability unknown)"
+		if s.KoreaAvailable != nil {
+			if *s.KoreaAvailable {
+				status, reason = statusWarn, "required because the app is available in South Korea"
+			} else {
+				reason = "not required because the app is unavailable in South Korea"
+			}
+		}
+		detail := fmt.Sprintf("%d Korea (GRAC) age rating question(s) unanswered; %s", len(korea), reason)
+		if c.Status == statusOK {
+			c.Status, c.Detail, c.Items = status, detail, korea
+		} else {
+			c.Detail += "; " + detail
+			if len(c.NonBlocking) == 0 {
+				c.NonBlocking = korea
+			} else {
+				c.NonBlocking = append(c.NonBlocking, korea...)
+			}
+		}
 	}
 	return c
 }
@@ -649,6 +677,11 @@ func checkPricing(s *statusSnapshot) check {
 		c.Items = append(c.Items, "no price schedule")
 	}
 	if !s.AvailabilitySet {
+		if s.AvailabilityErr != "" {
+			c.Items = append(c.Items, "cannot verify "+s.AvailabilityErr)
+			c.Status, c.Detail = statusBlock, "pricing and availability could not be verified"
+			return c
+		}
 		c.Items = append(c.Items, "no territory availability")
 	}
 	if len(c.Items) > 0 {
@@ -656,6 +689,26 @@ func checkPricing(s *statusSnapshot) check {
 		return c
 	}
 	c.Status, c.Detail, c.FixVia = statusOK, "price schedule and availability set", nil
+	return c
+}
+
+func checkChinaCompliance(s *statusSnapshot) check {
+	c := check{ID: "china_compliance"}
+	switch {
+	case s.AvailabilityErr != "":
+		c.Status, c.Detail = statusInfo, "China mainland availability unknown: "+s.AvailabilityErr
+	case s.AvailabilitySet && s.ChinaAvailable == nil:
+		c.Status, c.Detail = statusInfo, "China mainland availability unknown: incomplete territory availability response"
+	case !s.AvailabilitySet || !*s.ChinaAvailable:
+		c.Status, c.Detail = statusOK, "not available in China mainland"
+	default:
+		c.Status = statusWarn
+		c.Detail = "The API does not report declaration status. An Account Holder or Admin must check both declarations under General → App Compliance. " +
+			"For regulated features offered in China mainland, provide the applicable AI-generated or synthetic content filing details and Security Assessment proof and report. " +
+			"New apps need verification before distribution there. Existing apps must be verified by 2027-01-31 to remain available in China mainland; other storefronts are unaffected."
+		c.Items = []string{"aigc_declaration", "security_assessment"}
+		c.FixVia = fixURL(ascURL(s.App.ID, "distribution/info"))
+	}
 	return c
 }
 

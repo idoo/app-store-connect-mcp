@@ -97,6 +97,11 @@
         "detail": "price schedule and availability set"
       },
       {
+        "id": "china_compliance",
+        "status": "ok",
+        "detail": "not available in China mainland"
+      },
+      {
         "id": "in_app_products",
         "status": "ok",
         "detail": "1 product(s) ready; release_submit attaches them (attach_first_time_products:false skips them)",
@@ -124,7 +129,7 @@
       }
     ],
     "summary": {
-      "ok": 15,
+      "ok": 16,
       "warn": 1,
       "block": 0,
       "manual": 1,

@@ -399,16 +399,7 @@ func loadStatusSnapshot(ctx context.Context, env *tool.Env, app tool.App, platfo
 	if s.PriceSet, err = exists(ctx, env, "/v1/apps/"+app.ID+"/appPriceSchedule", url.Values{"include": {"baseTerritory"}}); err != nil {
 		return nil, err
 	}
-	availID, err := availabilityID(ctx, env, app.ID)
-	if err != nil {
-		return nil, err
-	}
-	s.AvailabilitySet = availID != ""
-	if availID != "" && len(unansweredKorea(s.AgeRating)) > 0 {
-		if s.KoreaAvailable, err = koreaAvailable(ctx, env, availID); err != nil {
-			return nil, err
-		}
-	}
+	loadAvailability(ctx, env, s)
 	if sub, ok, err := fetchOpenSubmission(ctx, env, app.ID, platform); err != nil {
 		return nil, err
 	} else if ok {
@@ -439,10 +430,21 @@ func loadAppInfo(ctx context.Context, env *tool.Env, s *statusSnapshot) error {
 		return nil
 	}
 	info := resp.Data[0]
+pickInfo:
 	for _, i := range resp.Data {
-		if st := i.Str("state"); st != "READY_FOR_DISTRIBUTION" && st != "REPLACED_WITH_NEW_INFO" {
-			info = i
-			break
+		// Match the app-info states accepted by metadata's appinfo_update.
+		switch i.Str("state") {
+		case "PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "READY_FOR_REVIEW":
+			s.AppInfoEditable, info = true, i
+			break pickInfo
+		case "REPLACED_WITH_NEW_INFO":
+			continue
+		case "READY_FOR_DISTRIBUTION":
+			if info.Str("state") == "REPLACED_WITH_NEW_INFO" {
+				info = i
+			}
+		default:
+			info = i // locked, but more recent than the live info
 		}
 	}
 	for _, i := range resp.Data {
@@ -627,23 +629,55 @@ func availabilityID(ctx context.Context, env *tool.Env, appID string) (string, e
 	}
 }
 
-// koreaAvailable reports whether the app is available in South Korea (KOR).
-func koreaAvailable(ctx context.Context, env *tool.Env, availID string) (*bool, error) {
-	res, err := env.ASC.List(ctx, "/v2/appAvailabilities/"+availID+"/territoryAvailabilities", tool.ListOptions{
+// loadAvailability shares one territory list between the China compliance
+// advisory and the Korea-only age-rating questions.
+func loadAvailability(ctx context.Context, env *tool.Env, s *statusSnapshot) {
+	id, err := availabilityID(ctx, env, s.App.ID)
+	if err != nil {
+		s.AvailabilityErr = "app availability: " + libraryErr(err)
+		return
+	}
+	s.AvailabilitySet = id != ""
+	if !s.AvailabilitySet {
+		return
+	}
+	res, err := env.ASC.List(ctx, "/v2/appAvailabilities/"+id+"/territoryAvailabilities", tool.ListOptions{
+		Include:  []string{"territory"},
 		Fields:   map[string][]string{"territoryAvailabilities": {"available", "territory"}},
+		Limit:    200,
 		MaxItems: 500,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list territory availabilities: %w", err)
+		s.AvailabilityErr = "territory availability: " + libraryErr(err)
+		return
 	}
-	no := false
-	for _, t := range res.Data {
-		if t.RelID("territory") == "KOR" {
-			yes, _ := t.Bool("available")
-			return &yes, nil
+	var china, korea *tool.Resource
+	complete := res.NextCursor == ""
+	for i := range res.Data {
+		r := &res.Data[i]
+		switch r.RelID("territory") {
+		case "":
+			complete = false
+		case "CHN":
+			china = r
+		case "KOR":
+			korea = r
 		}
 	}
-	return &no, nil
+	s.ChinaAvailable = storefrontAvailable(china, complete)
+	s.KoreaAvailable = storefrontAvailable(korea, complete)
+}
+
+// An absent storefront is unavailable only if the list was complete.
+func storefrontAvailable(r *tool.Resource, complete bool) *bool {
+	if r == nil {
+		if complete {
+			return new(bool)
+		}
+	} else if v, ok := r.Bool("available"); ok {
+		return &v
+	}
+	return nil
 }
 
 // newerVersion reports a > b for dotted numeric version strings.

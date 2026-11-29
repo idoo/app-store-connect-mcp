@@ -44,6 +44,8 @@ type fixture struct {
 	a11y string
 	// age overrides age rating declaration attributes.
 	age map[string]any
+	// infoState defaults to PREPARE_FOR_SUBMISSION.
+	infoState string
 	// category is the editable appInfo's primary category id ("" : none).
 	category string
 	// cpp routes the custom product page GETs (nil: no pages).
@@ -228,14 +230,20 @@ func setup(t *testing.T, f fixture) *tooltest.Kit {
 			{Type: "territoryAvailabilities", ID: "ta1", Attrs: map[string]any{"available": true}, Rels: map[string]any{"territory": "territories:USA"}},
 			{Type: "territoryAvailabilities", ID: "ta2", Attrs: map[string]any{"available": *f.korea}, Rels: map[string]any{"territory": "territories:KOR"}},
 		}))
+	} else {
+		k.ASC.Handle("GET", "/v2/appAvailabilities/{id}/territoryAvailabilities", 200, `{"data":[]}`)
 	}
 	infoInc = append(infoInc, jres{Type: "ageRatingDeclarations", ID: "age1", Attrs: age})
 	infoRels := map[string]any{"appInfoLocalizations": infoLocRels, "ageRatingDeclaration": "ageRatingDeclarations:age1"}
 	if f.category != "" {
 		infoRels["primaryCategory"] = "appCategories:" + f.category
 	}
+	infoState := f.infoState
+	if infoState == "" {
+		infoState = "PREPARE_FOR_SUBMISSION"
+	}
 	k.ASC.Handle("GET", "/v1/apps/{id}/appInfos", 200, doc(t, []jres{{
-		Type: "appInfos", ID: "ai1", Attrs: map[string]any{"state": "PREPARE_FOR_SUBMISSION"},
+		Type: "appInfos", ID: "ai1", Attrs: map[string]any{"state": infoState},
 		Rels: infoRels,
 	}}, infoInc...))
 
@@ -437,9 +445,10 @@ func TestReleaseStatusRequestBudget(t *testing.T) {
 	}
 	reqs := k.ASC.Requests()
 	// 26 + the custom product page list + placed-localization discovery + review attachments
-	// + the attached build's bundles + its App bundle's device models
-	if len(reqs) > 31 {
-		t.Fatalf("%d requests for 15 locales, want ≤ 31", len(reqs))
+	// + the attached build's bundles + its App bundle's device models + one shared CHN/KOR territory list.
+	const baseBudget = 32
+	if len(reqs) > baseBudget {
+		t.Fatalf("%d requests for 15 locales, want ≤ %d", len(reqs), baseBudget)
 	}
 	if got := k.ASC.RequestsTo("GET", "/v1/appStoreVersionLocalizations/{id}/placements"); len(got) != 0 {
 		t.Errorf("placements read without placed localizations: %d", len(got))
@@ -448,8 +457,8 @@ func TestReleaseStatusRequestBudget(t *testing.T) {
 	// 2 of 15 localizations have library placements: one read each.
 	k2 := setup(t, fixture{locales: locs, placed: []string{"loc0", "loc7"}})
 	call(t, k2, `{"app":"Hjul","version":"1.4"}`)
-	if n := len(k2.ASC.Requests()); n > 33 { // 27 + discovery + 2 placed + review attachments + build bundles + device models
-		t.Fatalf("%d requests with 2 placed localizations, want ≤ 33", n)
+	if n := len(k2.ASC.Requests()); n > baseBudget+2 {
+		t.Fatalf("%d requests with 2 placed localizations, want ≤ %d", n, baseBudget+2)
 	}
 	if got := k2.ASC.RequestsTo("GET", "/v1/appStoreVersionLocalizations/{id}/placements"); len(got) != 2 {
 		t.Errorf("placements reads = %d, want 2", len(got))
@@ -765,9 +774,88 @@ func TestReleaseStatusAgeRatingUnansweredBlocks(t *testing.T) {
 func TestReleaseStatusAgeRating461QuestionsBlock(t *testing.T) {
 	f := readyFixture()
 	f.age = map[string]any{"sharedLocation": nil, "datingAndRelationships": nil}
+	inKorea := true
+	f.korea = &inKorea
 	out, _ := call(t, setup(t, f), `{"app":"Hjul"}`)
-	if c := checkByID(t, out, "age_rating"); c.Status != statusBlock || !slices.Equal(c.Items, []string{"datingAndRelationships", "sharedLocation"}) {
+	c := checkByID(t, out, "age_rating")
+	if c.Status != statusBlock || !slices.Equal(c.Items, []string{"datingAndRelationships", "sharedLocation"}) ||
+		!strings.HasPrefix(c.Detail, "2 age rating question(s) unanswered") || !strings.Contains(c.Detail, "available in South Korea") ||
+		!slices.Equal(c.NonBlocking, []string{"gracRatingClassificationNumber"}) {
 		t.Errorf("age_rating = %+v", c)
+	}
+}
+
+func TestReleaseStatusChinaCompliance(t *testing.T) {
+	const list = "/v2/appAvailabilities/{id}/territoryAvailabilities"
+	for _, tc := range []struct {
+		name, want, detail string
+		available          bool
+		fail               string
+	}{
+		{"available", statusWarn, "2027-01-31", true, ""},
+		{"not available", statusOK, "not available in China mainland", false, ""},
+		{"unreadable territories", statusInfo, "HTTP 403", false, list},
+		{"unreadable app availability", statusInfo, "HTTP 403", false, "/v1/apps/{id}/appAvailabilityV2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := setup(t, readyFixture())
+			territories := doc(t, []jres{
+				{Type: "territoryAvailabilities", ID: "other", Attrs: map[string]any{"available": true}, Rels: map[string]any{"territory": "territories:HKG"}},
+				{Type: "territoryAvailabilities", ID: "mainland", Attrs: map[string]any{"available": tc.available}, Rels: map[string]any{"territory": "territories:CHN"}},
+			})
+			k.ASC.HandleFunc("GET", list, func(tool.Request) tooltest.Fixture {
+				return tooltest.Fixture{Status: 200, Body: []byte(territories)}
+			})
+			if tc.fail != "" {
+				k.ASC.HandleFunc("GET", tc.fail, func(tool.Request) tooltest.Fixture {
+					return tooltest.Fixture{Status: 403, Body: []byte(`{"errors":[{"status":"403","code":"FORBIDDEN","title":"Forbidden"}]}`)}
+				})
+			}
+			out, _ := call(t, k, `{"app":"Hjul"}`)
+			c := checkByID(t, out, "china_compliance")
+			if c.Status != tc.want || !strings.Contains(c.Detail, tc.detail) {
+				t.Fatalf("china_compliance = %+v", c)
+			}
+			if tc.available {
+				if !slices.Equal(c.Items, []string{"aigc_declaration", "security_assessment"}) || c.FixVia == nil ||
+					c.FixVia.Manual != "https://appstoreconnect.apple.com/apps/100/distribution/info" || !ready(out) {
+					t.Errorf("warning = %+v, ready = %v", c, ready(out))
+				}
+			} else if len(c.Items) != 0 || c.FixVia != nil {
+				t.Errorf("unexpected declaration verdict: %+v", c)
+			}
+			if tc.fail == "" {
+				reqs := k.ASC.RequestsTo("GET", list)
+				if len(reqs) != 1 || reqs[0].Query.Get("include") != "territory" || reqs[0].Query.Get("fields[territoryAvailabilities]") != "available,territory" {
+					t.Errorf("territory reads = %+v", reqs)
+				}
+			}
+		})
+	}
+}
+
+func TestReleaseStatusAgeRatingRequiresPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, infoState string
+	}{
+		{"requested version missing", "1.5", "PREPARE_FOR_SUBMISSION"},
+		{"live app info only", "1.4", "READY_FOR_DISTRIBUTION"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := readyFixture()
+			f.ageUnanswered, f.infoState = true, tc.infoState
+			out, res := call(t, setup(t, f), fmt.Sprintf(`{"app":"Hjul","version":%q}`, tc.version))
+			c := checkByID(t, out, "age_rating")
+			if c.Status != statusBlock || c.FixVia == nil || c.FixVia.Tool != "release_prepare" || !strings.Contains(c.Detail, "then answer with appinfo_update") {
+				t.Fatalf("age_rating = %+v", c)
+			}
+			if len(res.Next) == 0 || res.Next[0].Tool != "release_prepare" {
+				t.Fatalf("next = %+v", res.Next)
+			}
+			if !out.Version.Exists && (res.Next[0].Args["version"] != tc.version || c.FixVia.Args["version"] != tc.version) {
+				t.Errorf("missing version in next = %+v or fix = %+v", res.Next, c.FixVia)
+			}
+		})
 	}
 }
 

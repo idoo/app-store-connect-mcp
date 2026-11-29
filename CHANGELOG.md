@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-11-29
+
+### Added
+
+- `release_status` checks China mainland availability and reminds an Account Holder or Admin to verify both [App Compliance declarations](https://developer.apple.com/help/app-store-connect/manage-compliance-information/view-china-mainland-compliance-information/) when China mainland is selected. The public API does not expose their status; the reminder never blocks a release.
+
+### Fixed
+
+- `release_status` now directs age-rating edits to `release_prepare` first when the requested version is missing or no app info is editable, then to `appinfo_update`. When required questions are unanswered, `items` lists only the blockers; Korea-only questions and inconsistent answers appear separately under `non_blocking`.
+
 ## [0.29.1] - 2026-11-25
 
 ### Fixed
@@ -571,7 +581,8 @@ First public release.
 - Team and individual API keys, profiles, keychain storage, and per-project `.hamn.toml` pins that can only narrow permissions.
 - Ships via Homebrew, signed release binaries, Docker, a Claude Desktop `.mcpb` and the MCP Registry, plus agent skills you install with `hamn skills install`.
 
-[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/idoo/app-store-connect-mcp/compare/4c721a56e4da...v0.29.1
 [0.29.0]: https://github.com/idoo/app-store-connect-mcp/compare/ac9f25290e29...4c721a56e4da
 [0.28.0]: https://github.com/idoo/app-store-connect-mcp/compare/024b7e645843...ac9f25290e29

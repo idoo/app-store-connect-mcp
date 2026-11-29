@@ -360,6 +360,18 @@ func TestAppinfoUnknownCategoryAndAgeAttr(t *testing.T) {
 	tooltest.MustFail(t, tooltest.Call(t, mustTool(t, "appinfo_update"), k.Env, `{"age_rating":{"colour":"red"}}`), "invalid_arguments")
 }
 
+func TestAppinfoAgeRatingWithoutPreparedVersion(t *testing.T) {
+	k := kit(t)
+	delete(k.Resolve.Versions, tool.VersionEditable)
+	k.ASC.Handle(http.MethodGet, "/v1/apps/{id}/appInfos", http.StatusOK,
+		`{"data":[{"type":"appInfos","id":"info1","attributes":{"state":"READY_FOR_DISTRIBUTION"}}]}`)
+	res := tooltest.Call(t, mustTool(t, "appinfo_update"), k.Env, `{"age_rating":{"sharedLocation":false}}`)
+	tooltest.MustFail(t, res, "invalid_arguments")
+	if len(res.Next) != 1 || res.Next[0].Tool != "release_prepare" || res.Next[0].Args["app"] != testApp.ID {
+		t.Errorf("next = %+v", res.Next)
+	}
+}
+
 // Spec 4.6.1 added sharedLocation and datingAndRelationships; the spec
 // validator must accept them.
 func TestAppinfoAgeRating461Questions(t *testing.T) {

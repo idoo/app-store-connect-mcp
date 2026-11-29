@@ -162,6 +162,7 @@ func releaseKit(t *testing.T) (*tooltest.Kit, *releaseFake) {
 	asc.Handle(http.MethodGet, "/v1/appStoreReviewDetails/{id}/appStoreReviewAttachments", http.StatusOK, `{"data":[]}`)
 	asc.Handle(http.MethodGet, "/v1/apps/{id}/appPriceSchedule", http.StatusOK, string(jsonDoc(t, res{Type: "appPriceSchedules", ID: hjul.ID, Attrs: map[string]any{}, Rels: map[string]any{"baseTerritory": "territories:USA"}})))
 	asc.Handle(http.MethodGet, "/v1/apps/{id}/appAvailabilityV2", http.StatusOK, string(jsonDoc(t, res{Type: "appAvailabilities", ID: hjul.ID, Attrs: map[string]any{"availableInNewTerritories": true}})))
+	asc.Handle(http.MethodGet, "/v2/appAvailabilities/{id}/territoryAvailabilities", http.StatusOK, `{"data":[]}`)
 	asc.Handle(http.MethodGet, "/v1/reviewSubmissions", http.StatusOK, `{"data":[]}`)
 	asc.Handle(http.MethodGet, "/v1/apps/{id}/inAppPurchasesV2", http.StatusOK, `{"data":[]}`)
 	asc.Handle(http.MethodGet, "/v1/apps/{id}/subscriptionGroups", http.StatusOK, `{"data":[]}`)
