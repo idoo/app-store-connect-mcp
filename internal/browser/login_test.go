@@ -100,13 +100,15 @@ func TestWrapTimeoutAndClose(t *testing.T) {
 
 func TestLoginValidates(t *testing.T) {
 	ok := func(context.Context, string, []Cookie) (bool, error) { return true, nil }
+	domain := func(string) bool { return false }
 	for name, c := range map[string]struct {
 		o Options
 		r Request
 	}{
-		"no StartURL":   {Options{ProfileDir: t.TempDir()}, Request{Check: ok}},
-		"no Check":      {Options{ProfileDir: t.TempDir()}, Request{StartURL: "https://x/"}},
-		"no ProfileDir": {Options{}, Request{StartURL: "https://x/", Check: ok}},
+		"no StartURL":     {Options{ProfileDir: t.TempDir()}, Request{Check: ok, CookieDomain: domain}},
+		"no Check":        {Options{ProfileDir: t.TempDir()}, Request{StartURL: "https://x/", CookieDomain: domain}},
+		"no CookieDomain": {Options{ProfileDir: t.TempDir()}, Request{StartURL: "https://x/", Check: ok}},
+		"no ProfileDir":   {Options{}, Request{StartURL: "https://x/", Check: ok, CookieDomain: domain}},
 	} {
 		if _, err := Login(context.Background(), c.o, c.r); err == nil {
 			t.Errorf("%s: no error", name)
@@ -133,7 +135,7 @@ func TestLoginLeavesBusyProfileAlone(t *testing.T) {
 	}
 	for _, headless := range modes {
 		start := time.Now()
-		_, err := Login(context.Background(), Options{ProfileDir: dir, Headless: headless, BinDir: t.TempDir(), BrowserPath: "/nonexistent"}, Request{StartURL: "https://x/", Check: ok})
+		_, err := Login(context.Background(), Options{ProfileDir: dir, Headless: headless, BinDir: t.TempDir(), BrowserPath: "/nonexistent"}, Request{StartURL: "https://x/", Check: ok, CookieDomain: func(string) bool { return false }})
 		if !errors.Is(err, ErrProfileInUse) || time.Since(start) > 10*time.Second {
 			t.Fatalf("headless=%v: err %v", headless, err)
 		}

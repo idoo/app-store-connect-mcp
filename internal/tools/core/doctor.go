@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/idoo/app-store-connect-mcp/internal/keepaliveagent"
 	"github.com/idoo/app-store-connect-mcp/internal/tool"
 )
 
@@ -71,6 +72,11 @@ func doctor(ctx context.Context, env *tool.Env, _ doctorIn) (*tool.Result, error
 		profile.Detail += " selected by " + p.PinSource
 	}
 	add(profile)
+	if detail, fix, err := keepaliveagent.Check(ctx, p.Name); err != nil {
+		add(check{Name: "web_keepalive", Status: statusWarn, Detail: tool.SanitizeText(err.Error()), Fix: fix})
+	} else if detail != "" {
+		add(check{Name: "web_keepalive", Status: statusOK, Detail: detail})
+	}
 	add(keyKindCheck(p.KeyKind))
 	for _, c := range reachabilityChecks(ctx, env) {
 		add(c)

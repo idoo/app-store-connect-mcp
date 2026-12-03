@@ -14,6 +14,7 @@ import (
 
 	"github.com/idoo/app-store-connect-mcp/internal/app"
 	"github.com/idoo/app-store-connect-mcp/internal/config"
+	"github.com/idoo/app-store-connect-mcp/internal/keepaliveagent"
 	"github.com/idoo/app-store-connect-mcp/internal/mcpserver"
 )
 
@@ -164,6 +165,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	r, err := config.Resolve(config.Options{Flags: sa.flags})
 	if err != nil {
 		return err
+	}
+	if _, fix, err := keepaliveagent.Check(ctx, app.WebProfile(r)); err != nil {
+		fmt.Fprintf(stderr, "Background keepalive: %v; %s\n", err, fix)
 	}
 	return app.Serve(ctx, app.ServeOptions{
 		Resolved: r,

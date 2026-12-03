@@ -7,6 +7,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 ### Fixed
 
 - `web_login` replaces an abandoned sign-in window when its launcher exits or its sign-in timeout expires, and reports why. It leaves a live sign-in alone (`login_window_open`); silent renewals never replace a sign-in window.
+- On macOS, starting the server or running `doctor` reloads the active profile’s installed background keepalive if launchd lost it. Reinstalling an unchanged schedule no longer interrupts it.
+- Silent renewal waits for Apple’s sign-in redirects instead of treating the login URL as a password prompt. Browser sign-in waits for Apple’s trust choice and saves path-scoped sign-in cookies with the expiry Apple issued.
 
 ## [0.30.0] - 2026-11-29
 

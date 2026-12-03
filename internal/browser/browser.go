@@ -13,6 +13,7 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -52,9 +53,11 @@ type Cookie struct {
 
 // Request says where Login starts and when it is done.
 type Request struct {
-	StartURL   string   // opened first, e.g. https://appstoreconnect.apple.com/login
-	CookieURLs []string // Network.getCookies urls, e.g. https://appstoreconnect.apple.com/, https://idmsa.apple.com/
-	// Check runs on every poll (~1 s) with the cookies for CookieURLs and the
+	StartURL string // first page opened
+	// CookieDomain selects which domains may leave the dedicated profile;
+	// unlike a URL filter it includes cookies scoped to deeper sign-in paths.
+	CookieDomain func(domain string) bool
+	// Check runs on every poll (~1 s) with those cookies and the
 	// top-level page URL; done=true ends Login successfully with those cookies.
 	// A non-nil error aborts Login (wrapped). Check must be cheap when nothing changed.
 	Check func(ctx context.Context, pageURL string, cookies []Cookie) (done bool, err error)
@@ -87,6 +90,9 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 	}
 	if r.Check == nil {
 		return Result{}, errors.New("browser: Check is required")
+	}
+	if r.CookieDomain == nil {
+		return Result{}, errors.New("browser: CookieDomain is required")
 	}
 	if o.ProfileDir == "" {
 		return Result{}, errors.New("browser: ProfileDir is required")
@@ -217,7 +223,7 @@ func (s *session) poll(r Request) ([]Cookie, error) {
 			continue
 		}
 		frames.run()
-		cs, err := s.cookies(r.CookieURLs)
+		cs, err := s.cookies(r.CookieDomain)
 		if err != nil {
 			return nil, err
 		}
@@ -260,18 +266,25 @@ func (s *session) location() (string, bool, error) {
 	return "", false, nil
 }
 
-// cookies reads the cookies for urls from the page's session.
-func (s *session) cookies(urls []string) ([]Cookie, error) {
-	res, err := chromedp.Call(s.ctx, network.GetCookies, network.GetCookiesParams{URLs: urls})
+// Read the dedicated profile's cookies independent of the current redirect,
+// frame or path. Only allowed domains are exposed to the caller.
+func (s *session) cookies(allowed func(string) bool) ([]Cookie, error) {
+	res, err := chromedp.CallBrowser(s.ctx, storage.GetCookies, storage.GetCookiesParams{})
 	if err != nil {
 		if s.ctx.Err() == nil && s.parent.Err() == nil && s.targetGone() {
 			return nil, ErrClosed
 		}
 		return nil, fmt.Errorf("browser: read cookies: %w", s.wrap(err))
 	}
-	out := make([]Cookie, 0, len(res.Cookies))
-	for _, c := range res.Cookies {
-		if c == nil {
+	return captureCookies(res.Cookies, allowed), nil
+}
+
+func captureCookies(cookies []*network.Cookie, allowed func(string) bool) []Cookie {
+	out := make([]Cookie, 0, len(cookies))
+	for _, c := range cookies {
+		// Our HTTP jar has no partition key; never turn a partitioned cookie
+		// into a credential that can be sent outside its original partition.
+		if c == nil || !allowed(c.Domain) || c.PartitionKey != nil || c.PartitionKeyOpaque {
 			continue
 		}
 		out = append(out, Cookie{
@@ -279,7 +292,7 @@ func (s *session) cookies(urls []string) ([]Cookie, error) {
 			Expires: cdpExpires(c.Expires), HTTPOnly: c.HTTPOnly, Secure: c.Secure,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // targetGone reports whether our tab (or the whole browser) has gone away.

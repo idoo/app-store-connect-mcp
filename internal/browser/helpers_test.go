@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto/network"
 )
 
 func TestPageLabel(t *testing.T) {
@@ -26,6 +28,22 @@ func TestCdpExpires(t *testing.T) {
 	}
 	if got := cdpExpires(1700000000.5); !got.Equal(time.Unix(1700000000, 5e8)) {
 		t.Errorf("cdpExpires = %v", got)
+	}
+}
+
+func TestCaptureCookies(t *testing.T) {
+	in := []*network.Cookie{
+		nil,
+		{Name: "other", Domain: "elsewhere.example"},
+		{Name: "partitioned", Domain: "idmsa.apple.com", PartitionKey: &network.CookiePartitionKey{}},
+		{Name: "opaque", Domain: "idmsa.apple.com", PartitionKeyOpaque: true},
+		{Name: "DESexample", Domain: "idmsa.apple.com", Path: "/appleauth/auth/2sv", Expires: 1900000000, Secure: true, HTTPOnly: true},
+		{Name: "session", Domain: "idmsa.apple.com", Path: "/", Expires: -1},
+	}
+	got := captureCookies(in, func(domain string) bool { return domain == "idmsa.apple.com" })
+	if len(got) != 2 || got[0].Name != "DESexample" || got[0].Domain != "idmsa.apple.com" || got[0].Path != "/appleauth/auth/2sv" ||
+		got[0].Expires.Unix() != 1900000000 || !got[0].Secure || !got[0].HTTPOnly || !got[1].Expires.IsZero() {
+		t.Fatal("cookie selection changed domain, path, expiry, flags or partition")
 	}
 }
 

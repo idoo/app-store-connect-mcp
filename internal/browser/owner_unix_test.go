@@ -68,6 +68,7 @@ func TestLoginRecoversAbandonedWindow(t *testing.T) {
 			defer cancel()
 			_, err := Login(ctx, Options{ProfileDir: profile, BrowserPath: exe, Headless: tc.headless, Log: &log}, Request{
 				StartURL: "about:blank", Check: func(context.Context, string, []Cookie) (bool, error) { return false, nil },
+				CookieDomain: func(string) bool { return false },
 			})
 			if !tc.wantLaunch && !errors.Is(err, ErrProfileInUse) {
 				t.Fatalf("busy profile: %v", err)

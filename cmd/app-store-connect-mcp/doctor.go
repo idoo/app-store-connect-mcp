@@ -18,6 +18,7 @@ import (
 	"github.com/idoo/app-store-connect-mcp/internal/app"
 	"github.com/idoo/app-store-connect-mcp/internal/auth"
 	"github.com/idoo/app-store-connect-mcp/internal/config"
+	"github.com/idoo/app-store-connect-mcp/internal/keepaliveagent"
 	"github.com/idoo/app-store-connect-mcp/internal/spec"
 	"github.com/idoo/app-store-connect-mcp/internal/tool"
 )
@@ -78,6 +79,11 @@ func doctor(ctx context.Context, rep *report, profile string) {
 	}
 	for _, w := range r.Warnings {
 		rep.warn("%s", w)
+	}
+	if detail, fix, err := keepaliveagent.Check(ctx, app.WebProfile(r)); err != nil {
+		rep.warn("background keepalive: %v; %s", err, fix)
+	} else if detail != "" {
+		rep.ok("%s", detail)
 	}
 	emptyKey := false
 	for _, p := range r.Profile.Problems {

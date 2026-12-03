@@ -7,7 +7,6 @@ import (
 	"html"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,20 +14,14 @@ import (
 	"time"
 
 	"github.com/idoo/app-store-connect-mcp/internal/app"
+	"github.com/idoo/app-store-connect-mcp/internal/keepaliveagent"
 	"github.com/idoo/app-store-connect-mcp/internal/websession"
 )
 
 // Test hooks for `web keepalive`.
 var (
-	webKeepalive = app.WebKeepalive
-	// launchctl runs launchctl with args (darwin only).
-	launchctl = func(args ...string) error {
-		out, err := exec.Command("launchctl", args...).CombinedOutput() //nolint:gosec // fixed program; args are ours
-		if err != nil {
-			return fmt.Errorf("launchctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
+	webKeepalive        = app.WebKeepalive
+	launchctl           = keepaliveagent.Launchctl
 	keepaliveGOOS       = runtime.GOOS
 	keepaliveExecutable = os.Executable
 	keepaliveHome       = os.UserHomeDir
@@ -38,12 +31,9 @@ var (
 // store and the state and config dirs.
 var keepaliveEnv = []string{websession.EnvStore, "XDG_STATE_HOME", "XDG_CONFIG_HOME"}
 
-// keepaliveLabelPrefix is the reverse-DNS launchd label; the profile follows.
-const keepaliveLabelPrefix = "io.github.idoo.app-store-connect-mcp.keepalive."
-
 func webKeepaliveCmd(ctx context.Context, o webOptions, profile, stateDir string, stdout io.Writer) error {
 	if o.install || o.uninstall {
-		return keepaliveSchedule(o, profile, stateDir, stdout)
+		return keepaliveSchedule(ctx, o, profile, stateDir, stdout)
 	}
 	now := webNow().Format(time.RFC3339)
 	apple, err := webKeepalive(ctx, stateDir, profile)
@@ -71,16 +61,16 @@ type keepaliveJob struct {
 
 // keepaliveSchedule installs or removes the background keepalive: a
 // LaunchAgent on macOS, a printed cron line elsewhere. Both are idempotent.
-func keepaliveSchedule(o webOptions, profile, stateDir string, stdout io.Writer) error {
+func keepaliveSchedule(ctx context.Context, o webOptions, profile, stateDir string, stdout io.Writer) error {
 	bin, err := keepaliveBinary()
 	if err != nil {
 		return err
 	}
 	j := keepaliveJob{
-		label:    keepaliveLabelPrefix + launchdSafe(profile),
+		label:    keepaliveagent.Label(profile),
 		bin:      bin,
 		profile:  profile,
-		log:      filepath.Join(stateDir, "web", "keepalive", launchdSafe(profile)+".log"),
+		log:      filepath.Join(stateDir, "web", "keepalive", keepaliveagent.ProfileTag(profile)+".log"),
 		interval: o.interval,
 		env:      map[string]string{},
 	}
@@ -101,11 +91,9 @@ func keepaliveSchedule(o webOptions, profile, stateDir string, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	plist := filepath.Join(home, "Library", "LaunchAgents", j.label+".plist")
-	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_ = launchctl("bootout", domain+"/"+j.label) // not loaded is fine
+	agent := keepaliveagent.New(home, profile, launchctl(ctx))
 	if o.uninstall {
-		if err := os.Remove(plist); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := agent.Remove(); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintf(stdout, "Background keepalive for profile %s removed.\n", profile)
@@ -114,13 +102,7 @@ func keepaliveSchedule(o webOptions, profile, stateDir string, stdout io.Writer)
 	if err := os.MkdirAll(filepath.Dir(j.log), 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(plist), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(plist, []byte(j.plist()), 0o600); err != nil {
-		return err
-	}
-	if err := launchctl("bootstrap", domain, plist); err != nil {
+	if err := agent.Install([]byte(j.plist())); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "Background keepalive for profile %s runs every %s (%s); log: %s\n", profile, j.interval, j.label, j.log)
@@ -141,16 +123,6 @@ func keepaliveBinary() (string, error) {
 		}
 	}
 	return bin, nil
-}
-
-// launchdSafe keeps letters, digits, '.', '_' and '-'.
-func launchdSafe(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
-			return r
-		}
-		return '-'
-	}, s)
 }
 
 func (j keepaliveJob) plist() string {

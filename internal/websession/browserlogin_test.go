@@ -76,13 +76,15 @@ func TestBrowserLogin(t *testing.T) {
 	bad := browser.Cookie{Name: "myacinfo", Value: "BAD", Domain: ".apple.com", Path: "/", Expires: future}
 	good := browser.Cookie{Name: "myacinfo", Value: "GOOD", Domain: ".apple.com", Path: "/", Expires: future, HTTPOnly: true, Secure: true}
 	dq := browser.Cookie{Name: "dqsid", Value: "D", Domain: "appstoreconnect.apple.com", Path: "/"}
+	trust := browser.Cookie{Name: "DESexample", Value: "trust-fixture", Domain: "idmsa.apple.com", Path: "/appleauth/auth", Expires: future, Secure: true, HTTPOnly: true}
+	const apps = "https://appstoreconnect.apple.com/apps"
 	steps := []pollStep{
-		{page: "https://appstoreconnect.apple.com/login", cookies: []browser.Cookie{other}},          // no myacinfo: no verify
-		{advance: time.Second, page: "https://idmsa.apple.com/", cookies: []browser.Cookie{bad, dq}}, // verify #1 → 401
-		{advance: time.Second, cookies: []browser.Cookie{bad, dq}},                                   // same print, <10 s: skip
-		{advance: 5 * time.Second, cookies: []browser.Cookie{bad, dq}},                               // still <10 s: skip
-		{advance: 4 * time.Second, cookies: []browser.Cookie{bad, dq}},                               // 10 s: verify #2 → 401
-		{advance: time.Second, cookies: []browser.Cookie{good, dq, other, expired}},                  // changed: verify #3 → ok
+		{page: "https://appstoreconnect.apple.com/login", cookies: []browser.Cookie{good}}, // trust prompt may still be open
+		{advance: time.Second, page: apps, cookies: []browser.Cookie{bad, dq}},             // verify #1 → 401
+		{advance: time.Second, page: apps, cookies: []browser.Cookie{bad, dq}},             // same print, <10 s: skip
+		{advance: 5 * time.Second, page: apps, cookies: []browser.Cookie{bad, dq}},         // still <10 s: skip
+		{advance: 4 * time.Second, page: apps, cookies: []browser.Cookie{bad, dq}},         // 10 s: verify #2 → 401
+		{advance: time.Second, page: apps, cookies: []browser.Cookie{good, dq, trust, other, expired}},
 	}
 	var gotOpts browser.Options
 	var gotReq browser.Request
@@ -118,14 +120,17 @@ func TestBrowserLogin(t *testing.T) {
 	for _, c := range sess.Cookies {
 		names[c.Name] = true
 	}
-	if len(sess.Cookies) != 2 || !names["myacinfo"] || !names["dqsid"] {
+	if len(sess.Cookies) != 3 || !names["myacinfo"] || !names["dqsid"] || !names["DESexample"] {
 		t.Fatalf("cookies %v", names)
 	}
 	if c := cookieByName(sess, "myacinfo"); !c.HTTPOnly || !c.Secure || !c.Expires.Equal(future) {
 		t.Fatalf("myacinfo attrs %+v", *c)
 	}
-	if gotReq.StartURL != "https://appstoreconnect.apple.com/login" || gotReq.FrameScript == "" || gotReq.NeedsHuman == nil {
-		t.Fatalf("request %+v", gotReq)
+	if c := cookieByName(sess, trust.Name); c.Path != trust.Path || c.Domain != trust.Domain || !c.Expires.Equal(future) {
+		t.Fatal("lost path, domain or expiry of trust cookie")
+	}
+	if gotReq.StartURL != apps || gotReq.FrameScript == "" || gotReq.CookieDomain == nil || !gotReq.CookieDomain(trust.Domain) || gotReq.CookieDomain(other.Domain) {
+		t.Fatal("incorrect browser sign-in request")
 	}
 	if gotOpts.Headless || gotOpts.ProfileDir == "" {
 		t.Fatalf("options %+v", gotOpts)
@@ -182,6 +187,9 @@ func TestBrowserLoginLogsVerifyErrorOnce(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	ck := []browser.Cookie{{Name: "myacinfo", Value: "SECRET", Domain: ".apple.com", Path: "/"}}
 	stubBrowser(t, func(ctx context.Context, _ browser.Options, r browser.Request) (browser.Result, error) {
+		if r.FrameScript != "" || r.NeedsHuman("https://appstoreconnect.apple.com/login") {
+			t.Fatal("silent SSO must not attach to sign-in iframes or stop at a login redirect")
+		}
 		for range 3 {
 			clk.add(verifyEvery)
 			if done, err := r.Check(ctx, "", ck); done || err != nil {
@@ -219,13 +227,14 @@ func TestBrowserLoginErrorsPassThrough(t *testing.T) {
 
 func TestNeedsHuman(t *testing.T) {
 	cases := map[string]bool{
-		"https://idmsa.apple.com/appleauth/auth/signin":          true,
-		"https://appstoreconnect.apple.com/login":                true,
-		"https://appstoreconnect.apple.com/login?targetUrl=%2Fa": true,
-		"https://appstoreconnect.apple.com/apps":                 false,
-		"https://appstoreconnect.apple.com/loginx":               false,
-		"https://example.com/login":                              false,
-		"about:blank":                                            false,
+		"https://idmsa.apple.com/appleauth/auth/verify/trusteddevice": true,
+		"https://idmsa.apple.com/appleauth/auth/signin":               false,
+		"https://appstoreconnect.apple.com/login":                     false,
+		"https://appstoreconnect.apple.com/login?targetUrl=%2Fa":      false,
+		"https://appstoreconnect.apple.com/apps":                      false,
+		"https://appstoreconnect.apple.com/loginx":                    false,
+		"https://example.com/login":                                   false,
+		"about:blank":                                                 false,
 	}
 	for u, want := range cases {
 		if got := needsHuman(u); got != want {

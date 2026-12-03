@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +22,9 @@ func keepaliveHooks(t *testing.T, goos string) (*[]string, string) {
 	home := t.TempDir()
 	var calls []string
 	keepaliveGOOS = goos
-	launchctl = func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	launchctl = func(context.Context) func(...string) error {
+		return func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	}
 	keepaliveExecutable = func() (string, error) { return "/usr/local/bin/app-store-connect-mcp", nil }
 	keepaliveHome = func() (string, error) { return home, nil }
 	return &calls, home
@@ -59,14 +63,14 @@ func TestKeepaliveInstallWritesLaunchAgent(t *testing.T) {
 		t.Errorf("plist sets a ProcessType:\n%s", got)
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	wantCalls := []string{"bootout " + domain + "/" + label, "bootstrap " + domain + " " + plist}
-	if len(*calls) != 4 || (*calls)[0] != wantCalls[0] || (*calls)[1] != wantCalls[1] || (*calls)[2] != wantCalls[0] || (*calls)[3] != wantCalls[1] {
+	wantCalls := []string{"bootstrap " + domain + " " + plist, "print " + domain + "/" + label}
+	if !slices.Equal(*calls, wantCalls) {
 		t.Fatalf("launchctl calls = %q", *calls)
 	}
 	if _, _, err := runCLI(t, "", "web", "keepalive", "--uninstall", "--profile", "my team"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(plist); !os.IsNotExist(err) || (*calls)[4] != wantCalls[0] {
+	if _, err := os.Stat(plist); !os.IsNotExist(err) || !slices.Equal((*calls)[2:], []string{wantCalls[1], "bootout " + domain + "/" + label}) {
 		t.Fatalf("after uninstall: %v, calls %q", err, *calls)
 	}
 }

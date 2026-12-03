@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// browserStartURL is where the browser sign-in begins.
-	browserStartURL = ASCOrigin + "/login"
+	// Start at a protected resource so the site can reuse its own SSO.
+	browserStartURL = ASCOrigin + "/apps"
 	// verifyEvery bounds /olympus/v1/session checks while the cookies that
 	// identify the sign-in (myacinfo, dqsid) stay the same.
 	verifyEvery = 10 * time.Second
@@ -26,20 +26,19 @@ const (
 	rememberAttr = "data-ascmcp-remember"
 )
 
-// browserCookieURLs makes Network.getCookies return the host cookies of App
-// Store Connect (including path-scoped /iris and /olympus ones), idmsa and
-// the shared .apple.com cookies.
-var browserCookieURLs = []string{
-	ASCOrigin + "/",
-	ASCOrigin + "/iris/",
-	ASCOrigin + "/olympus/",
-	"https://idmsa.apple.com/",
-	"https://www.apple.com/",
+// Keep the same sign-in hosts as before, but include every cookie path.
+func browserCookieDomain(domain string) bool {
+	switch strings.ToLower(strings.TrimPrefix(domain, ".")) {
+	case "apple.com", "appstoreconnect.apple.com", "idmsa.apple.com", "www.apple.com":
+		return true
+	}
+	return false
 }
 
 // rememberMeScript ticks Apple's "Keep me signed in" checkbox once per
 // element; a human who unticks it afterwards is respected.
 const rememberMeScript = `(function(){
+if (location.origin !== "https://idmsa.apple.com" && location.origin !== "https://appstoreconnect.apple.com") return;
 var seen = new Set();
 var boxes = [];
 var add = function(el){ if (el && el.type === "checkbox" && !seen.has(el)) { seen.add(el); boxes.push(el); } };
@@ -50,9 +49,9 @@ document.querySelectorAll('input[type=checkbox]').forEach(function(el){
   if (lab && /remember|keep me signed in/i.test(lab.textContent || "")) { add(el); }
 });
 boxes.forEach(function(el){
-  if (el.hasAttribute("` + rememberAttr + `")) { return; }
+  if (el.disabled || el.hasAttribute("` + rememberAttr + `")) { return; }
   el.setAttribute("` + rememberAttr + `", "1");
-  if (!el.checked && !el.disabled) { el.click(); }
+  if (!el.checked) { el.click(); }
 });
 })();`
 
@@ -95,9 +94,11 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	c := &browserCheck{hc: o.HTTP, now: o.Now, log: logw}
+	c := &browserCheck{hc: o.HTTP, now: o.Now, log: logw, interactive: !o.Headless}
+	script := ""
 	if !o.Headless {
-		_, _ = fmt.Fprintln(logw, "Opening a browser window… sign in to App Store Connect in the window.")
+		script = rememberMeScript
+		_, _ = fmt.Fprintln(logw, "Sign in to App Store Connect in the browser window. If Apple asks whether to trust this browser, choose Trust to keep this dedicated profile signed in.")
 	}
 	_, err := browserLogin(ctx, browser.Options{
 		ProfileDir:  o.ProfileDir,
@@ -106,11 +107,11 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 		Timeout:     o.Timeout,
 		Log:         logw,
 	}, browser.Request{
-		StartURL:    browserStartURL,
-		CookieURLs:  browserCookieURLs,
-		Check:       c.check,
-		NeedsHuman:  needsHuman,
-		FrameScript: rememberMeScript,
+		StartURL:     browserStartURL,
+		CookieDomain: browserCookieDomain,
+		Check:        c.check,
+		NeedsHuman:   needsHuman,
+		FrameScript:  script,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("websession: browser login: %w", err)
@@ -141,9 +142,10 @@ func teamLabel(s *Session) string {
 // cookies against olympus, at most every verifyEvery unless myacinfo or
 // dqsid changed. browser.Login calls it from one goroutine.
 type browserCheck struct {
-	hc  *http.Client
-	now func() time.Time
-	log io.Writer
+	hc          *http.Client
+	now         func() time.Time
+	log         io.Writer
+	interactive bool
 
 	lastPrint  string
 	lastVerify time.Time
@@ -152,7 +154,12 @@ type browserCheck struct {
 	sess       *Session // the session that verified, with rolled cookies applied
 }
 
-func (c *browserCheck) check(ctx context.Context, _ string, cookies []browser.Cookie) (bool, error) {
+func (c *browserCheck) check(ctx context.Context, pageURL string, cookies []browser.Cookie) (bool, error) {
+	// Do not close the visible window on a valid session cookie while the
+	// sign-in UI (including Apple's optional trust decision) is still open.
+	if c.interactive && !ascLandingPage(pageURL) {
+		return false, nil
+	}
 	now := c.now()
 	sess := &Session{Cookies: appleCookies(cookies, now)}
 	fp := identityPrint(sess)
@@ -218,18 +225,17 @@ func appleCookies(in []browser.Cookie, now time.Time) []Cookie {
 	return out
 }
 
-// needsHuman reports Apple's interactive sign-in pages.
+func ascLandingPage(pageURL string) bool {
+	u, err := url.Parse(pageURL)
+	return err == nil && u.Scheme == "https" && u.Host == "appstoreconnect.apple.com" &&
+		u.Path != "/login" && !strings.HasPrefix(u.Path, "/login/")
+}
+
+// An SSO redirect through /login or idmsa is not a request for input.
+// Wait for it to finish, or for the overall headless deadline. Only a
+// specific verification challenge can be recognized by its URL alone.
 func needsHuman(pageURL string) bool {
 	u, err := url.Parse(pageURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	switch host {
-	case "idmsa.apple.com":
-		return true
-	case "appstoreconnect.apple.com":
-		return u.Path == "/login" || strings.HasPrefix(u.Path, "/login/")
-	}
-	return false
+	return err == nil && u.Scheme == "https" && u.Host == "idmsa.apple.com" &&
+		strings.HasPrefix(u.Path, "/appleauth/auth/verify/")
 }
