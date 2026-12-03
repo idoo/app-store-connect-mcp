@@ -23,13 +23,13 @@ const windowSize = "1100,900"
 // start launches the browser and returns a chromedp context bound to one tab.
 // cleanup is always non-nil and closes the browser gracefully (cookies are
 // flushed to the profile), killing it if it does not exit.
-func start(ctx context.Context, o Options, exe string) (context.Context, func(), error) {
+func start(ctx context.Context, o Options, exe, owner string) (context.Context, func(), error) {
 	if !o.Headless && canLaunchApp {
 		if bundle := appBundle(exe); bundle != "" {
-			return startApp(ctx, o, bundle)
+			return startApp(ctx, o, bundle, owner)
 		}
 	}
-	return startExec(ctx, o, exe)
+	return startExec(ctx, o, exe, owner)
 }
 
 // cookieKey says how the profile's cookies are encrypted: mockKeychain and a
@@ -67,7 +67,7 @@ func isCfT(exe string) bool {
 
 // startExec runs the browser as our child process (headless, non-macOS, or a
 // bare executable outside an .app bundle).
-func startExec(ctx context.Context, o Options, exe string) (context.Context, func(), error) {
+func startExec(ctx context.Context, o Options, exe, owner string) (context.Context, func(), error) {
 	mock, store := cookieKey(runtime.GOOS, exe)
 	var passwordStore any = false // false drops chromedp's default flag
 	if store != "" {
@@ -77,6 +77,7 @@ func startExec(ctx context.Context, o Options, exe string) (context.Context, fun
 	opts = append(opts,
 		chromedp.ExecPath(exe),
 		chromedp.UserDataDir(o.ProfileDir),
+		chromedp.Flag(ownerSwitch, owner),
 		chromedp.Flag("enable-automation", false),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("use-mock-keychain", mock),
@@ -96,11 +97,8 @@ func startExec(ctx context.Context, o Options, exe string) (context.Context, fun
 		cancel()
 		cancelB()
 		cancelAlloc()
-		// Every exit path, including a cancelled caller ctx: no helper
-		// process may outlive us holding the profile.
-		if !waitProfileExit(o.ProfileDir, 2*time.Second) {
-			killProfile(o.ProfileDir)
-		}
+		// The allocator has waited for this child. Never kill by profile
+		// here: a replacement window may already be signing in.
 	}
 	// First call starts the browser; it must not carry the overall timeout.
 	if err := chromedp.Do(bctx); err != nil {
@@ -111,8 +109,8 @@ func startExec(ctx context.Context, o Options, exe string) (context.Context, fun
 
 // startApp launches the .app through LaunchServices so its window comes to
 // the front, then attaches over the DevTools websocket.
-func startApp(ctx context.Context, o Options, bundle string) (context.Context, func(), error) {
-	ws, err := launchApp(ctx, bundle, o.ProfileDir, "about:blank")
+func startApp(ctx context.Context, o Options, bundle, owner string) (context.Context, func(), error) {
+	ws, err := launchApp(ctx, bundle, o.ProfileDir, owner)
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -123,7 +121,7 @@ func startApp(ctx context.Context, o Options, bundle string) (context.Context, f
 		cancelTab()
 		cancelRoot()
 		cancelAlloc()
-		closeApp(ws, o.ProfileDir)
+		closeApp(ws, o.ProfileDir, owner)
 	}
 	infos, err := chromedp.CallBrowser(rootCtx, target.GetTargets, target.GetTargetsParams{})
 	if err != nil {
@@ -147,8 +145,8 @@ func startApp(ctx context.Context, o Options, bundle string) (context.Context, f
 
 // closeApp closes a browser we did not start as a child: Browser.close over a
 // fresh connection (the caller's may be cancelled), then wait for exit, then
-// kill the profile's processes.
-func closeApp(ws, profile string) {
+// terminate only the instance this login launched.
+func closeApp(ws, profile, owner string) {
 	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	allocCtx, cancelAlloc := remote.NewAllocator(cctx, ws, remote.NoModifyURL)
@@ -157,6 +155,6 @@ func closeApp(ws, profile string) {
 	cancelB()
 	cancelAlloc()
 	if !waitProfileExit(profile, 5*time.Second) {
-		killProfile(profile)
+		stopOwned(profile, owner)
 	}
 }

@@ -142,3 +142,22 @@ func TestLoginLeavesBusyProfileAlone(t *testing.T) {
 		t.Fatal("the other browser was stopped")
 	}
 }
+
+func TestLaunchLockReleasedForNextServer(t *testing.T) {
+	dir := t.TempDir()
+	first, err := lockLaunch(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := lockLaunch(dir); !errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("overlapping launch: lock=%v err=%v", second, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lockLaunch(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = next.Close()
+}

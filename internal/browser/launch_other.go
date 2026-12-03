@@ -5,6 +5,7 @@ package browser
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // canLaunchApp is false: elsewhere the exec allocator's window is fine.
@@ -15,3 +16,6 @@ func launchApp(context.Context, string, string, string) (string, error) {
 }
 
 func excludeFromBackup(string) {}
+
+// Old exec-allocator launches use a debugging pipe, not LaunchServices.
+func legacyAbandoned(int, string, []string, time.Time) bool { return false }

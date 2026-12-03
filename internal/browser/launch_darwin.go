@@ -22,12 +22,8 @@ const canLaunchApp = true
 const portFileWait = 15 * time.Second
 
 // launchApp starts the bundle with the profile and returns the browser's
-// DevTools websocket URL. A browser still holding the dedicated profile (a
-// window left behind by an interrupted sign-in; LaunchServices parents it to
-// launchd, so it can't be told from a live one) is closed first: a second
-// instance would hand off to it and never write a DevTools port.
-func launchApp(ctx context.Context, bundle, profile string, url string) (string, error) {
-	killProfile(profile)
+// DevTools websocket URL. The caller holds the profile's launch lock.
+func launchApp(ctx context.Context, bundle, profile, owner string) (string, error) {
 	portFile := filepath.Join(profile, "DevToolsActivePort")
 	if err := os.Remove(portFile); err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("browser: remove stale DevToolsActivePort: %w", err)
@@ -35,6 +31,7 @@ func launchApp(ctx context.Context, bundle, profile string, url string) (string,
 	args := []string{
 		"-n", "-a", bundle, "--args",
 		"--user-data-dir=" + profile,
+		"--" + ownerSwitch + "=" + owner,
 		"--remote-debugging-port=0",
 		"--no-first-run",
 		"--no-default-browser-check",
@@ -43,7 +40,7 @@ func launchApp(ctx context.Context, bundle, profile string, url string) (string,
 	// Same cookie encryption as the headless exec launch, or silent renewal
 	// could not decrypt this profile's cookies.
 	args = append(args, cookieKeyArgs("darwin", bundle)...)
-	args = append(args, "--window-size="+windowSize, url)
+	args = append(args, "--window-size="+windowSize, "about:blank")
 	if out, err := exec.CommandContext(ctx, "open", args...).CombinedOutput(); err != nil { //nolint:gosec // fixed program, argv array (no shell); bundle is the browser resolved by Find
 		return "", fmt.Errorf("browser: open %s: %v: %s", bundle, err, strings.TrimSpace(string(out)))
 	}
@@ -55,12 +52,12 @@ func launchApp(ctx context.Context, bundle, profile string, url string) (string,
 			}
 		}
 		if time.Now().After(deadline) {
-			killProfile(profile)
+			stopOwned(profile, owner)
 			return "", fmt.Errorf("browser: %s opened no DevTools port within %s", filepath.Base(bundle), portFileWait)
 		}
 		select {
 		case <-ctx.Done():
-			killProfile(profile)
+			stopOwned(profile, owner)
 			return "", ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}

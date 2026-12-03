@@ -38,7 +38,7 @@ func queryPIDs(profile, filter string) []int {
 	}
 	var pids []int
 	for _, f := range strings.Fields(string(out)) {
-		if n, err := strconv.Atoi(f); err == nil && n != os.Getpid() {
+		if n, err := strconv.Atoi(f); err == nil && n != os.Getpid() && possibleProfile(n, profile) {
 			pids = append(pids, n)
 		}
 	}
@@ -67,7 +67,7 @@ func killProfile(profile string) {
 		return
 	}
 	for _, p := range pids {
-		if pr, err := os.FindProcess(p); err == nil {
+		if pr, err := os.FindProcess(p); err == nil && hasProfile(p, profile) {
 			_ = pr.Kill()
 		}
 	}
@@ -84,7 +84,7 @@ const orphanFilter = `$_.CommandLine.Contains('--headless') -and -not (Get-Proce
 func killOrphans(profile string) {
 	pids := queryPIDs(profile, orphanFilter)
 	for _, p := range pids {
-		if pr, err := os.FindProcess(p); err == nil {
+		if pr, err := os.FindProcess(p); err == nil && headlessProfile(p, profile) {
 			_ = pr.Kill()
 		}
 	}

@@ -25,8 +25,7 @@ var ErrInteractionRequired = errors.New("the human needs to sign in")
 // before sign-in finished.
 var ErrClosed = errors.New("browser closed before sign-in finished")
 
-// ErrProfileInUse means another browser (a sign-in window, usually) runs
-// with the dedicated profile. Login never takes over or closes it.
+// ErrProfileInUse means the dedicated profile is busy and cannot safely be reclaimed.
 var ErrProfileInUse = errors.New("sign-in window open, skipping: another browser is using the dedicated profile")
 
 // signInHint is printed when the interactive window opens; %s is the browser.
@@ -105,11 +104,22 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 	if !o.Headless && !HasDisplay() {
 		return Result{}, errors.New("browser: no display (DISPLAY and WAYLAND_DISPLAY are unset); sign in on a desktop session, or use `app-store-connect-mcp web import`")
 	}
-	// A headless renew orphaned by a killed server would hold the profile
-	// lock; anything else using the profile is a live window: leave it.
-	killOrphans(o.ProfileDir)
-	if len(profilePIDs(o.ProfileDir)) > 0 {
-		return Result{}, ErrProfileInUse
+	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
+		return Result{}, fmt.Errorf("browser: create profile dir: %w", err)
+	}
+	// Serialize the check and launch across servers: two callers must not
+	// both decide to replace the same abandoned window.
+	claim, err := lockLaunch(o.ProfileDir)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() {
+		if claim != nil {
+			_ = claim.Close()
+		}
+	}()
+	if err := prepareProfile(o.ProfileDir, o.Headless, logw); err != nil {
+		return Result{}, err
 	}
 	if o.BinDir == "" {
 		o.BinDir = defaultBinDir()
@@ -121,19 +131,21 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 	if note != "" {
 		fmt.Fprintln(logw, note)
 	}
-	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
-		return Result{}, fmt.Errorf("browser: create profile dir: %w", err)
-	}
+	// LaunchServices otherwise makes every interactive window a child of launchd.
+	deadline := time.Now().Add(o.Timeout)
+	owner := fmt.Sprintf("%d:%d", os.Getpid(), deadline.UnixNano())
 	_ = os.Chmod(o.ProfileDir, 0o700) //nolint:gosec // G302: a directory needs the x bit; 0700 is owner-only
 	if err := writePreferences(o.ProfileDir); err != nil {
 		return Result{}, err
 	}
 	excludeFromBackup(o.ProfileDir)
-	bctx, cleanup, err := start(ctx, o, exe)
+	bctx, cleanup, err := start(ctx, o, exe, owner)
 	defer cleanup()
 	if err != nil {
 		return Result{}, err
 	}
+	_ = claim.Close()
+	claim = nil
 	if o.Headless {
 		v, err := chromedp.CallBrowser(bctx, cdpbrowser.GetVersion, cdp.Empty{})
 		if err != nil {
@@ -144,7 +156,7 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 		}
 	}
 
-	wctx, cancelW := context.WithTimeout(bctx, o.Timeout)
+	wctx, cancelW := context.WithDeadline(bctx, deadline)
 	defer cancelW()
 	s := &session{ctx: wctx, parent: ctx, headless: o.Headless, timeout: o.Timeout, name: name}
 	if t := chromedp.FromContext(bctx).Target; t != nil {

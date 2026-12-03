@@ -48,6 +48,9 @@ func TestWebLoginSuccessForwardsProgress(t *testing.T) {
 	if out.Account != (tool.WebAccount{AppleID: "dev@example.com", TeamID: 42, TeamName: "Jvcr"}) || !strings.Contains(out.Next, "again") {
 		t.Fatalf("out = %+v", out)
 	}
+	if !slices.Equal(out.Log, []string{"opening Brave Browser", "signed in"}) {
+		t.Errorf("success lost the sign-in progress: %v", out.Log)
+	}
 	want := []progressLine{{1, 0, "opening Brave Browser"}, {2, 0, "signed in"}}
 	if fmt.Sprint(lines) != fmt.Sprint(want) {
 		t.Errorf("progress = %v, want %v", lines, want)
@@ -171,6 +174,16 @@ func TestWebLoginErrorHints(t *testing.T) {
 			t.Errorf("%v: no hint", c.err)
 		}
 	}
+
+	// A busy window is not a failed sign-in: the next call checks its
+	// owner again rather than masking an intervening exit with a cooldown.
+	k := loginKit(t)
+	k.Env.WebLogin = func(context.Context, func(string)) (tool.WebAccount, error) {
+		return tool.WebAccount{}, browser.ErrProfileInUse
+	}
+	for range 2 {
+		tooltest.MustFail(t, tooltest.Call(t, mustTool(t, "web_login"), k.Env, `{}`), "login_window_open")
+	}
 }
 
 func TestWebLoginMeta(t *testing.T) {
@@ -181,5 +194,13 @@ func TestWebLoginMeta(t *testing.T) {
 	}
 	if !tl.ListedIn(tool.ProfileInfo{Name: "ro", KeyKind: tool.KeyTeam}) {
 		t.Error("web_login is withheld in read-only mode")
+	}
+}
+
+func TestWebLoginKeepsRecoveryReason(t *testing.T) {
+	run := &loginRun{lines: []string{"opening", "launcher exited; replacing window", "downloading", "ready", "waiting", "validating", "signed in"}}
+	want := []string{"opening", "launcher exited; replacing window", "waiting", "validating", "signed in"}
+	if got := run.progressSummary(); !slices.Equal(got, want) {
+		t.Fatalf("log = %v, want %v", got, want)
 	}
 }

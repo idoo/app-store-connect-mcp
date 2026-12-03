@@ -21,7 +21,7 @@ func profilePIDs(profile string) []int {
 	}
 	var pids []int
 	for _, f := range strings.Fields(string(out)) {
-		if n, err := strconv.Atoi(f); err == nil && n != os.Getpid() {
+		if n, err := strconv.Atoi(f); err == nil && n != os.Getpid() && possibleProfile(n, profile) {
 			pids = append(pids, n)
 		}
 	}
@@ -50,13 +50,17 @@ func killProfile(profile string) {
 		return
 	}
 	for _, p := range pids {
-		_ = syscall.Kill(p, syscall.SIGTERM)
+		if hasProfile(p, profile) {
+			_ = syscall.Kill(p, syscall.SIGTERM)
+		}
 	}
 	if waitProfileExit(profile, 3*time.Second) {
 		return
 	}
 	for _, p := range profilePIDs(profile) {
-		_ = syscall.Kill(p, syscall.SIGKILL)
+		if hasProfile(p, profile) {
+			_ = syscall.Kill(p, syscall.SIGKILL)
+		}
 	}
 }
 
@@ -65,12 +69,11 @@ func killProfile(profile string) {
 // renew or an interactive window is never touched.
 func killOrphans(profile string) {
 	for _, p := range profilePIDs(profile) {
-		out, err := exec.Command("ps", "-o", "ppid=,command=", "-p", strconv.Itoa(p)).Output() //nolint:gosec // fixed program, numeric pid
+		out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(p)).Output() //nolint:gosec // fixed program, numeric pid
 		if err != nil {
 			continue
 		}
-		ppid, cmdline, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-		if strings.TrimSpace(ppid) == "1" && strings.Contains(cmdline, "--headless") {
+		if strings.TrimSpace(string(out)) == "1" && headlessProfile(p, profile) {
 			_ = syscall.Kill(p, syscall.SIGKILL)
 		}
 	}

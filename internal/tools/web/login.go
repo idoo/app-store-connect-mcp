@@ -37,7 +37,7 @@ type webLoginOut struct {
 // minutes. A still-valid stored session is reused well within it.
 var loginWait = 5 * time.Second
 
-// maxLoginLog bounds the progress lines a pending answer repeats.
+// maxLoginLog bounds the progress lines an answer repeats.
 const maxLoginLog = 5
 
 // loginCooldown is how long web_login refuses new calls after a failed or
@@ -83,11 +83,15 @@ func (r *loginRun) attach(fn func(string)) (detach func()) {
 	}
 }
 
-// recentLines is the tail of the progress log.
-func (r *loginRun) recentLines() []string {
+// progressSummary keeps the opening and profile decision even when a long
+// sign-in logs many more lines while validating the session.
+func (r *loginRun) progressSummary() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.lines[max(0, len(r.lines)-maxLoginLog):])
+	if len(r.lines) <= maxLoginLog {
+		return slices.Clone(r.lines)
+	}
+	return slices.Concat(r.lines[:2], r.lines[len(r.lines)-(maxLoginLog-2):])
 }
 
 // loginGate allows one sign-in at a time per process and enforces
@@ -135,7 +139,7 @@ var (
 	}
 	errLoginWindowOpen = &tool.Error{
 		Code:    "login_window_open",
-		Message: "a sign-in window for this profile is already open (started elsewhere, e.g. `web login` in a terminal)",
+		Message: "the dedicated sign-in profile is busy; the existing window was left open",
 		Hint:    "ask the user to finish signing in there, then call the tool that needed the web session again",
 	}
 )
@@ -173,7 +177,7 @@ func (g *loginGate) finish(run *loginRun, now time.Time) {
 		return
 	}
 	g.run = nil
-	if run.err != nil {
+	if run.err != nil && !errors.Is(run.err, browser.ErrProfileInUse) {
 		g.failedAt = now
 	} else {
 		g.failedAt = time.Time{}
@@ -202,9 +206,9 @@ func webLogin(ctx context.Context, env *tool.Env, _ webLoginIn) (*tool.Result, e
 		detach()
 		return tool.OK(webLoginOut{
 			Status: "pending",
-			Log:    run.recentLines(),
-			Next: "a sign-in window is open on the user's machine: ask the user to sign in there, then call web_login " +
-				"again (it never opens a second window) until status is ok",
+			Log:    run.progressSummary(),
+			Next: "ask the user to sign in when the window appears, then call web_login " +
+				"again until status is ok",
 		}), nil
 	case <-ctx.Done():
 		detach()
@@ -218,7 +222,7 @@ func webLogin(ctx context.Context, env *tool.Env, _ webLoginIn) (*tool.Result, e
 	if run.acct.Reused {
 		next = "the existing session is still valid; call the tool that needed the web session again"
 	}
-	return tool.OK(webLoginOut{Status: "ok", Account: run.acct, Next: next}), nil
+	return tool.OK(webLoginOut{Status: "ok", Account: run.acct, Log: run.progressSummary(), Next: next}), nil
 }
 
 // explainLoginError puts a typed error with a hint in front of err, keeping
