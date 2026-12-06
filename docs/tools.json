@@ -2031,14 +2031,14 @@
     "name": "offer_codes_generate",
     "toolset": "monetization",
     "class": "W",
-    "title": "Generate subscription offer codes",
-    "description": "Generate one-time codes or a custom code for an offer-code campaign (offers_create kind offer_code); needs confirm:true and human approval. One-time code values are written to offer-codes/<batch_id>.csv (path + count returned, never the values); batch_id re-downloads them.",
+    "title": "Generate offer codes",
+    "description": "Generate one-time or custom codes for a subscription or IAP campaign. Needs confirm:true and human approval. One-time values go only to offer-codes/<batch_id>.csv; batch_id downloads them again.",
     "annotations": {
       "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": true,
       "readOnlyHint": false,
-      "title": "Generate subscription offer codes"
+      "title": "Generate offer codes"
     },
     "input_schema": {
       "additionalProperties": false,
@@ -2080,11 +2080,11 @@
           "type": "integer"
         },
         "offer_code_id": {
-          "description": "subscriptionOfferCodes id (offers_list); or product_id + campaign",
+          "description": "campaign id (offers_list); or product_id + campaign",
           "type": "string"
         },
         "product_id": {
-          "description": "subscription product id (with campaign)",
+          "description": "product id (with campaign)",
           "type": "string"
         },
         "type": {
@@ -2106,14 +2106,14 @@
     "name": "offers_create",
     "toolset": "monetization",
     "class": "W",
-    "title": "Create a subscription offer",
-    "description": "Create an intro (per territory), promotional, win-back or offer-code offer on a subscription. Prices by customer price or price_point_id; equalize:true expands one price to all territories. Needs confirm:true and human approval; a same-name offer is already.",
+    "title": "Create an offer",
+    "description": "Subscription offers require mode and duration. IAP offer_code: free:true covers all available territories, else supply prices. equalize expands one price. Needs confirm:true and human approval.",
     "annotations": {
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": true,
       "readOnlyHint": false,
-      "title": "Create a subscription offer"
+      "title": "Create an offer"
     },
     "input_schema": {
       "additionalProperties": false,
@@ -2131,19 +2131,21 @@
           "type": "boolean"
         },
         "customer_eligibilities": {
-          "description": "offer code: who may redeem",
+          "description": "subscriptions: NEW/EXISTING/EXPIRED; IAPs: spender values, default all",
           "items": {
             "enum": [
               "NEW",
               "EXISTING",
-              "EXPIRED"
+              "EXPIRED",
+              "NON_SPENDER",
+              "ACTIVE_SPENDER",
+              "CHURNED_SPENDER"
             ],
             "type": "string"
           },
           "type": "array"
         },
         "duration": {
-          "description": "length of one offer period",
           "enum": [
             "THREE_DAYS",
             "ONE_WEEK",
@@ -2161,7 +2163,10 @@
           "type": "string"
         },
         "equalize": {
-          "description": "expand the single prices entry to all territories (Apple equalization)",
+          "type": "boolean"
+        },
+        "free": {
+          "description": "IAP offer code only",
           "type": "boolean"
         },
         "identifier": {
@@ -2194,7 +2199,7 @@
           "type": "string"
         },
         "name": {
-          "description": "promotional name, win-back reference name or offer-code campaign name",
+          "description": "offer or campaign name",
           "type": "string"
         },
         "offer_eligibility": {
@@ -2210,11 +2215,11 @@
           "type": "integer"
         },
         "periods": {
-          "description": "number of periods; default 1",
+          "description": "subscription periods; default 1",
           "type": "integer"
         },
         "prices": {
-          "description": "territory prices; free trial: territories only",
+          "description": "free trial: territories only",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -2223,7 +2228,7 @@
                 "type": "string"
               },
               "price_point_id": {
-                "description": "subscriptionPricePoints id (instead of price)",
+                "description": "subscriptionPricePoints id (instead of price); IAP: inAppPurchasePricePoints id",
                 "type": "string"
               },
               "territory": {
@@ -2247,7 +2252,6 @@
           "type": "string"
         },
         "product_id": {
-          "description": "subscription product id",
           "type": "string"
         },
         "start_date": {
@@ -2261,10 +2265,7 @@
       },
       "required": [
         "product_id",
-        "kind",
-        "mode",
-        "duration",
-        "prices"
+        "kind"
       ],
       "type": "object"
     },

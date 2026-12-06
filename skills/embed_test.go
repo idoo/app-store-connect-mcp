@@ -11,7 +11,7 @@ import (
 )
 
 var wantSkills = []string{
-	"app-store-connect-mcp-developer", "app-store-connect-mcp-metadata-translate", "app-store-connect-mcp-release",
+	"app-store-connect-mcp-developer", "app-store-connect-mcp-metadata-translate", "app-store-connect-mcp-offer-codes", "app-store-connect-mcp-release",
 	"app-store-connect-mcp-reviews", "app-store-connect-mcp-sales", "app-store-connect-mcp-screenshots",
 	"app-store-connect-mcp-testflight",
 }
@@ -30,6 +30,7 @@ var vocabulary = map[string]bool{
 	"last_7_days": true, "month_to_date": true, "this_week": true,
 	"last_week": true, "last_month": true, "last_seen": true, "review_id": true, // review_id: field of reviews_reply.replies
 	"web_session_required": true, "next_offset": true, "max_length": true, "data_resource": true, // max_length, data_resource: fields of the developer tools' results
+	"values_pending": true, // one-time codes exist but Apple hasn't finished generating their CSV
 }
 
 var (

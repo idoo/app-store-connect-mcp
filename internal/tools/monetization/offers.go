@@ -34,13 +34,12 @@ func init() {
 	tool.Register(tool.New(tool.Meta{
 		Name: "offers_create", Toolset: tool.Monetization, Class: tool.Write, Idempotent: true,
 		Confirm: tool.ConfirmByFlag, RequireHuman: true,
-		Title: "Create a subscription offer",
-		Description: "Create an intro (per territory), promotional, win-back or offer-code offer on a subscription. " +
-			"Prices by customer price or price_point_id; equalize:true expands one price to all territories. Needs " +
-			"confirm:true and human approval; a same-name offer is already.",
+		Title: "Create an offer",
+		Description: "Subscription offers require mode and duration. IAP offer_code: free:true covers all available territories, else supply prices. " +
+			"equalize expands one price. Needs confirm:true and human approval.",
 		Enums: map[string][]any{
 			"kind": {offerKindIntro, offerKindPromo, offerKindWinBack, offerKindCode}, "mode": offerModes,
-			"duration": offerDurations, "customer_eligibilities": offerEligibles, "offer_eligibility": offerStacking,
+			"duration": offerDurations, "customer_eligibilities": slices.Concat(offerEligibles, iapOfferEligibles), "offer_eligibility": offerStacking,
 			"priority": offerPriorities,
 		},
 	}, offersCreate))
@@ -71,6 +70,7 @@ type offerOut struct {
 	StartDate    string         `json:"start_date,omitempty"`
 	EndDate      string         `json:"end_date,omitempty"`
 	Territories  int            `json:"territories"`
+	Free         *bool          `json:"free,omitempty"`
 	AtLeast      bool           `json:"territories_at_least,omitempty"`
 	TerritoryIDs []string       `json:"territory_ids,omitempty"`
 	Prices       []string       `json:"prices,omitempty"`
@@ -150,12 +150,12 @@ func offerIAPCodes(ctx context.Context, env *tool.Env, app tool.App, productID s
 		}
 	}
 	res, err := env.ASC.List(ctx, "/v2/inAppPurchases/"+url.PathEscape(iap.ID)+"/offerCodes", tool.ListOptions{
-		Query:   url.Values{"limit[oneTimeUseCodes]": {"50"}, "limit[customCodes]": {"50"}, "limit[prices]": {"50"}},
-		Include: []string{"oneTimeUseCodes", "customCodes", "prices"},
+		Query:   url.Values{"limit[oneTimeUseCodes]": {"50"}, "limit[customCodes]": {"50"}},
+		Include: []string{"oneTimeUseCodes", "customCodes"},
 		Fields: map[string][]string{
 			"inAppPurchaseOfferCodes": {
 				"name", "customerEligibilities", "productionCodeCount", "sandboxCodeCount", "active",
-				"oneTimeUseCodes", "customCodes", "prices",
+				"oneTimeUseCodes", "customCodes",
 			},
 			"inAppPurchaseOfferCodeCustomCodes": {"customCode", "numberOfCodes", "expirationDate", "active"},
 		},
@@ -167,6 +167,18 @@ func offerIAPCodes(ctx context.Context, env *tool.Env, app tool.App, productID s
 	out := offerIAPOut{ID: iap.ID, ProductID: productID, Offers: []offerOut{}}
 	for _, r := range res.Data {
 		o := offerRow(offerKindIAPCode, r, inc)
+		prices, err := iapOfferExistingPrices(ctx, env, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		free := len(prices) != 0
+		for _, price := range prices {
+			if price.PricePoint != "" {
+				free = false
+				break
+			}
+		}
+		o.Free, o.Territories = &free, len(prices)
 		out.Offers = append(out.Offers, o)
 	}
 	return tool.OK(offersListOut{App: app, IAP: &out}), nil
@@ -360,19 +372,20 @@ func offerGroupIntros(rows []offerOut) []offerOut {
 
 type offersCreateIn struct {
 	App       tool.AppRef    `json:"app,omitempty" jsonschema:"name, bundle id, SKU or id; default pinned"`
-	ProductID string         `json:"product_id" jsonschema:"subscription product id"`
+	ProductID string         `json:"product_id"`
 	Kind      string         `json:"kind"`
-	Mode      string         `json:"mode"`
-	Duration  string         `json:"duration" jsonschema:"length of one offer period"`
-	Periods   int            `json:"periods,omitempty" jsonschema:"number of periods; default 1"`
-	Prices    []offerPriceIn `json:"prices" jsonschema:"territory prices; free trial: territories only"`
-	Equalize  bool           `json:"equalize,omitempty" jsonschema:"expand the single prices entry to all territories (Apple equalization)"`
-	Name      string         `json:"name,omitempty" jsonschema:"promotional name, win-back reference name or offer-code campaign name"`
+	Mode      string         `json:"mode,omitempty"`
+	Duration  string         `json:"duration,omitempty"`
+	Periods   int            `json:"periods,omitempty" jsonschema:"subscription periods; default 1"`
+	Prices    []offerPriceIn `json:"prices,omitempty" jsonschema:"free trial: territories only"`
+	Free      bool           `json:"free,omitempty" jsonschema:"IAP offer code only"`
+	Equalize  bool           `json:"equalize,omitempty"`
+	Name      string         `json:"name,omitempty" jsonschema:"offer or campaign name"`
 	ID        string         `json:"identifier,omitempty" jsonschema:"promotional offer code / win-back offer id used in StoreKit"`
 	StartDate string         `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD; win-back: required; intro: default now"`
 	EndDate   string         `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	// Offer codes.
-	Customers        []string `json:"customer_eligibilities,omitempty" jsonschema:"offer code: who may redeem"`
+	Customers        []string `json:"customer_eligibilities,omitempty" jsonschema:"subscriptions: NEW/EXISTING/EXPIRED; IAPs: spender values, default all"`
 	OfferEligibility string   `json:"offer_eligibility,omitempty" jsonschema:"offer code: stack with or replace intro offers"`
 	AutoRenew        *bool    `json:"auto_renew,omitempty" jsonschema:"offer code: renew after the offer"`
 	// Win-back.
@@ -407,9 +420,18 @@ type offerSpec struct {
 }
 
 func offersCreate(ctx context.Context, env *tool.Env, in offersCreateIn) (*tool.Result, error) {
-	attrs, sp, err := offerValidate(in)
-	if err != nil {
-		return nil, err
+	// A subscription-shaped request can still be rejected without a lookup.
+	// Only offer_code without subscription terms is ambiguous.
+	var attrs map[string]any
+	var sp offerSpec
+	var err error
+	if in.Kind != offerKindCode || in.Mode != "" || in.Duration != "" || in.OfferEligibility != "" {
+		attrs, sp, err = offerValidate(in)
+		if err != nil {
+			return nil, err
+		}
+	} else if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.ProductID) == "" {
+		return nil, tool.InvalidArgs("name and product_id are required for an offer code")
 	}
 	app, err := env.Resolve.App(ctx, in.App)
 	if err != nil {
@@ -420,7 +442,13 @@ func offersCreate(ctx context.Context, env *tool.Env, in offersCreateIn) (*tool.
 		return nil, err
 	}
 	if !found {
+		if in.Kind == offerKindCode {
+			return iapOfferCreate(ctx, env, app, in)
+		}
 		return nil, offerSubNotFound(in.ProductID)
+	}
+	if attrs == nil {
+		return nil, tool.InvalidArgs("mode and duration are required for subscription offers")
 	}
 	out := offersCreateOut{App: app, Subscription: sub, Kind: in.Kind}
 	if in.Kind == offerKindIntro {
@@ -652,6 +680,12 @@ func offerDiff(r tool.Resource, attrs map[string]any, keys ...string) []string {
 // offerValidate checks the arguments for the kind and returns the create
 // attributes and per-kind shape. Nothing is requested before it passes.
 func offerValidate(in offersCreateIn) (map[string]any, offerSpec, error) {
+	if in.Mode == "" || in.Duration == "" {
+		return nil, offerSpec{}, tool.InvalidArgs("mode and duration are required for subscription offers")
+	}
+	if in.Free {
+		return nil, offerSpec{}, tool.InvalidArgs("free:true is for IAP offer codes; use mode for subscriptions")
+	}
 	periods := in.Periods
 	if periods == 0 {
 		periods = 1
@@ -733,6 +767,11 @@ func offerValidate(in offersCreateIn) (map[string]any, offerSpec, error) {
 		}
 		if len(in.Customers) == 0 {
 			return nil, sp, tool.InvalidArgs("customer_eligibilities is required for an offer code (NEW, EXISTING, EXPIRED)")
+		}
+		for _, customer := range in.Customers {
+			if !slices.Contains(offerEligibles, any(customer)) {
+				return nil, sp, tool.InvalidArgs("subscription customer_eligibilities must be NEW, EXISTING or EXPIRED")
+			}
 		}
 		if in.StartDate != "" || in.EndDate != "" {
 			return nil, sp, tool.InvalidArgs("offer codes have no start/end date; set expiration_date when generating codes")

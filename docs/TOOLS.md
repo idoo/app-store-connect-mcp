@@ -93,8 +93,8 @@
 |---|---|---|---|
 |[`iap_list`](#iap_list)|R|none|In-app purchases (v2) of an app in one request: product id, type, state, latest version state and localizations. Filter by state or type. Prices: use pricing_get. Subscriptions: subscriptions_list.|
 |[`iap_upsert`](#iap_upsert)|W|flag|Create an IAP by product_id or PATCH only changed fields, plus localizations, review screenshot and availability. Overwrites need confirm:true; creating (burns the id) and family sharing on need a human.|
-|[`offer_codes_generate`](#offer_codes_generate)|W|human|Generate one-time codes or a custom code for an offer-code campaign (offers_create kind offer_code); needs confirm:true and human approval. One-time code values are written to offer-codes/<batch_id>.csv (path + count returned, never the values); batch_id re-downloads them.|
-|[`offers_create`](#offers_create)|W|human|Create an intro (per territory), promotional, win-back or offer-code offer on a subscription. Prices by customer price or price_point_id; equalize:true expands one price to all territories. Needs confirm:true and human approval; a same-name offer is already.|
+|[`offer_codes_generate`](#offer_codes_generate)|W|human|Generate one-time or custom codes for a subscription or IAP campaign. Needs confirm:true and human approval. One-time values go only to offer-codes/<batch_id>.csv; batch_id downloads them again.|
+|[`offers_create`](#offers_create)|W|human|Subscription offers require mode and duration. IAP offer_code: free:true covers all available territories, else supply prices. equalize expands one price. Needs confirm:true and human approval.|
 |[`offers_list`](#offers_list)|R|none|Introductory (grouped by terms), promotional, win-back and offer-code offers of one subscription (product_id) or every subscription of the app: mode, duration, periods, eligibility, territory counts, code counts. An IAP product_id lists its offer codes.|
 |[`pricing_apply`](#pricing_apply)|D|human|Apply a pricing_plan: same arguments plus plan_id; refused if prices changed since. App/IAP: one schedule POST; subscriptions: one POST per territory, resumable by re-running pricing_plan.|
 |[`pricing_get`](#pricing_get)|R|none|Current prices of an app, IAP or subscription: base territory, prices in effect per territory (requested or top 20, with total count), scheduled changes, app availability. products (≤10 ids) returns each one's base price, or its price per requested territory (≤10).|
@@ -580,8 +580,8 @@ No arguments.
 |`environment`|string||`PRODUCTION`, `SANDBOX`|one_time: default PRODUCTION|
 |`expiration_date`|string|||YYYY-MM-DD; required for one_time|
 |`number_of_codes`|integer|||one_time: codes to generate; custom: redemption limit|
-|`offer_code_id`|string|||subscriptionOfferCodes id (offers_list); or product_id + campaign|
-|`product_id`|string|||subscription product id (with campaign)|
+|`offer_code_id`|string|||campaign id (offers_list); or product_id + campaign|
+|`product_id`|string|||product id (with campaign)|
 |`type`|string||`one_time`, `custom`|one_time or custom; omit with batch_id|
 
 ### offers_create
@@ -591,22 +591,23 @@ No arguments.
 |`app`|string|||name, bundle id, SKU or id; default pinned|
 |`auto_renew`|boolean|||offer code: renew after the offer|
 |`confirm`|boolean|||true after the preview|
-|`customer_eligibilities`|string[]||`NEW`, `EXISTING`, `EXPIRED`|offer code: who may redeem|
-|`duration`|string|yes|`THREE_DAYS`, `ONE_WEEK`, `TWO_WEEKS`, `ONE_MONTH`, `TWO_MONTHS`, `THREE_MONTHS`, `SIX_MONTHS`, `ONE_YEAR`|length of one offer period|
+|`customer_eligibilities`|string[]||`NEW`, `EXISTING`, `EXPIRED`, `NON_SPENDER`, `ACTIVE_SPENDER`, `CHURNED_SPENDER`|subscriptions: NEW/EXISTING/EXPIRED; IAPs: spender values, default all|
+|`duration`|string||`THREE_DAYS`, `ONE_WEEK`, `TWO_WEEKS`, `ONE_MONTH`, `TWO_MONTHS`, `THREE_MONTHS`, `SIX_MONTHS`, `ONE_YEAR`||
 |`end_date`|string|||YYYY-MM-DD|
-|`equalize`|boolean|||expand the single prices entry to all territories (Apple equalization)|
+|`equalize`|boolean||||
+|`free`|boolean|||IAP offer code only|
 |`identifier`|string|||promotional offer code / win-back offer id used in StoreKit|
 |`kind`|string|yes|`intro`, `promotional`, `win_back`, `offer_code`||
 |`lapsed_max_months`|integer|||win-back: maximum months since the subscription lapsed|
 |`lapsed_min_months`|integer|||win-back: minimum months since the subscription lapsed|
-|`mode`|string|yes|`FREE_TRIAL`, `PAY_AS_YOU_GO`, `PAY_UP_FRONT`||
-|`name`|string|||promotional name, win-back reference name or offer-code campaign name|
+|`mode`|string||`FREE_TRIAL`, `PAY_AS_YOU_GO`, `PAY_UP_FRONT`||
+|`name`|string|||offer or campaign name|
 |`offer_eligibility`|string||`STACK_WITH_INTRO_OFFERS`, `REPLACE_INTRO_OFFERS`|offer code: stack with or replace intro offers|
 |`paid_months`|integer|||win-back: minimum months previously paid|
-|`periods`|integer|||number of periods; default 1|
-|`prices`|object[]|yes||territory prices; free trial: territories only|
+|`periods`|integer|||subscription periods; default 1|
+|`prices`|object[]|||free trial: territories only|
 |`priority`|string||`HIGH`, `NORMAL`|win-back: default NORMAL|
-|`product_id`|string|yes||subscription product id|
+|`product_id`|string|yes|||
 |`start_date`|string|||YYYY-MM-DD; win-back: required; intro: default now|
 |`wait_months`|integer|||win-back: months between two win-back offers|
 

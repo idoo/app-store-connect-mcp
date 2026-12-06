@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -27,18 +26,17 @@ func init() {
 	tool.Register(tool.New(tool.Meta{
 		Name: "offer_codes_generate", Toolset: tool.Monetization, Class: tool.Write,
 		Confirm: tool.ConfirmByFlag, RequireHuman: true,
-		Title: "Generate subscription offer codes",
-		Description: "Generate one-time codes or a custom code for an offer-code campaign (offers_create kind offer_code); " +
-			"needs confirm:true and human approval. One-time code values are written to offer-codes/<batch_id>.csv " +
-			"(path + count returned, never the values); batch_id re-downloads them.",
+		Title: "Generate offer codes",
+		Description: "Generate one-time or custom codes for a subscription or IAP campaign. Needs confirm:true and human approval. " +
+			"One-time values go only to offer-codes/<batch_id>.csv; batch_id downloads them again.",
 		Enums: map[string][]any{"type": {offerCodeOneTime, offerCodeCustom}, "environment": {"PRODUCTION", "SANDBOX"}},
 	}, offerCodesGenerate))
 }
 
 type offerCodesIn struct {
 	App            tool.AppRef `json:"app,omitempty" jsonschema:"name, bundle id, SKU or id; default pinned"`
-	OfferCodeID    string      `json:"offer_code_id,omitempty" jsonschema:"subscriptionOfferCodes id (offers_list); or product_id + campaign"`
-	ProductID      string      `json:"product_id,omitempty" jsonschema:"subscription product id (with campaign)"`
+	OfferCodeID    string      `json:"offer_code_id,omitempty" jsonschema:"campaign id (offers_list); or product_id + campaign"`
+	ProductID      string      `json:"product_id,omitempty" jsonschema:"product id (with campaign)"`
 	Campaign       string      `json:"campaign,omitempty" jsonschema:"offer-code campaign name"`
 	Type           string      `json:"type,omitempty" jsonschema:"one_time or custom; omit with batch_id"`
 	NumberOfCodes  int         `json:"number_of_codes,omitempty" jsonschema:"one_time: codes to generate; custom: redemption limit"`
@@ -66,50 +64,64 @@ type offerCodesResultOut struct {
 
 func offerCodesGenerate(ctx context.Context, env *tool.Env, in offerCodesIn) (*tool.Result, error) {
 	if in.BatchID != "" {
+		family, err := offerBatchFamily(ctx, env, in.BatchID)
+		if err != nil {
+			return nil, err
+		}
 		out := offerCodesResultOut{Type: offerCodeOneTime, ID: in.BatchID}
-		return offerCodeValues(ctx, env, &out)
+		return offerCodeValues(ctx, env, &out, family)
 	}
-	if err := offerCodesValidate(in); err != nil {
+	if err := offerCodesValidate(in, env.Clock.Now()); err != nil {
 		return nil, err
 	}
-	codeID, err := offerCodeCampaign(ctx, env, in)
+	campaign, err := offerCodeCampaign(ctx, env, in)
 	if err != nil {
 		return nil, err
 	}
+	children, err := campaign.codes(ctx, env, in.Type)
+	if err != nil {
+		return nil, err
+	}
+	if campaign.family == iapCodeFamily && in.Type == offerCodeCustom && in.ExpirationDate != "" {
+		if err := validateCodeExpiry(in.ExpirationDate, env.Clock.Now()); err != nil {
+			return nil, err
+		}
+	}
+	codeID, kind := campaign.id, campaign.family.codeType(in.Type)
 	out := offerCodesResultOut{OfferCodeID: codeID, Type: in.Type, NumberOfCodes: in.NumberOfCodes, ExpirationDate: in.ExpirationDate}
-	rel := map[string]any{"offerCode": offerOne("subscriptionOfferCodes", codeID)}
-	preview := func(kind string, attrs map[string]any) tool.PlanPreview {
+	rel := map[string]any{"offerCode": offerOne(campaign.family.offerType(), codeID)}
+	preview := func(attrs map[string]any) tool.PlanPreview {
 		return tool.PlanPreview{
 			Summary:      fmt.Sprintf("generate %s offer code(s) on campaign %s", kind, codeID),
-			Affected:     []string{"POST /v1/" + kind, "subscriptionOfferCodes " + codeID},
+			Affected:     []string{"POST /v1/" + kind, campaign.family.offerType() + " " + codeID},
 			Intended:     attrs,
 			Irreversible: []string{"generated codes are redeemable by anyone who obtains them until they expire"},
 		}
 	}
 	if in.Type == offerCodeCustom {
 		out.CustomCode = in.CustomCode
-		if r, ok, err := offerFindCustom(ctx, env, codeID, in.CustomCode); err != nil || ok {
-			if err != nil {
-				return nil, err
-			}
-			offerFillCustom(&out, r)
-			return tool.Already(out), nil
+		if result, err := offerExistingCustom(children, out); result != nil || err != nil {
+			return result, err
 		}
 		attrs := map[string]any{"customCode": in.CustomCode, "numberOfCodes": in.NumberOfCodes}
 		if in.ExpirationDate != "" {
 			attrs["expirationDate"] = in.ExpirationDate
 		}
-		wctx, gres := tool.RequireConfirm(ctx, env, in.Confirm, preview("subscriptionOfferCodeCustomCodes", attrs))
+		wctx, gres := tool.RequireConfirm(ctx, env, in.Confirm, preview(attrs))
 		if gres != nil {
 			return gres, nil
 		}
-		r, err := offerPostDoc(wctx, env, "/v1/subscriptionOfferCodeCustomCodes", "subscriptionOfferCodeCustomCodes",
-			offerDoc("subscriptionOfferCodeCustomCodes", attrs, rel, nil))
+		r, err := offerPostDoc(wctx, env, "/v1/"+kind, kind, offerDoc(kind, attrs, rel, nil))
 		if err != nil {
+			if hint := nonApprovedIAPHint(err); hint != nil {
+				return nil, hint
+			}
 			if tool.IsConflict(err) {
-				if r, ok, rerr := offerFindCustom(ctx, env, codeID, in.CustomCode); rerr == nil && ok {
-					offerFillCustom(&out, r)
-					return tool.Already(out), nil
+				rows, rerr := campaign.codes(ctx, env, offerCodeCustom)
+				if rerr == nil {
+					if result, err := offerExistingCustom(rows, out); result != nil || err != nil {
+						return result, err
+					}
 				}
 			}
 			return nil, fmt.Errorf("create custom code: %w", err)
@@ -118,14 +130,13 @@ func offerCodesGenerate(ctx context.Context, env *tool.Env, in offerCodesIn) (*t
 		return tool.OK(out), nil
 	}
 	attrs := map[string]any{"numberOfCodes": in.NumberOfCodes, "expirationDate": in.ExpirationDate}
+	if in.Environment == "" && campaign.family == iapCodeFamily {
+		in.Environment = "PRODUCTION"
+	}
 	if in.Environment != "" {
 		attrs["environment"] = in.Environment
 	}
-	batches, err := offerOneTimeBatches(ctx, env, codeID)
-	if err != nil {
-		return nil, err
-	}
-	if b, ok := offerRecentBatch(batches, in, env.Clock.Now()); ok {
+	if b, ok := offerRecentBatch(children, in, env.Clock.Now()); ok {
 		// Same count, expiry and environment minted within the hour: most
 		// likely an earlier call (or one whose outcome was unknown).
 		out.ID = b.ID
@@ -136,15 +147,17 @@ func offerCodesGenerate(ctx context.Context, env *tool.Env, in offerCodesIn) (*t
 			"expiration_date for a second batch", b.ID, b.Str("createdDate"))).
 			Then(tool.NextStep{Tool: "offer_codes_generate", Args: map[string]any{"batch_id": b.ID}}), nil
 	}
-	p := preview("subscriptionOfferCodeOneTimeUseCodes", attrs)
-	p.Current = map[string]any{"existing_one_time_batches": len(batches)}
+	p := preview(attrs)
+	p.Current = map[string]any{"existing_one_time_batches": len(children)}
 	wctx, gres := tool.RequireConfirm(ctx, env, in.Confirm, p)
 	if gres != nil {
 		return gres, nil
 	}
-	r, err := offerPostDoc(wctx, env, "/v1/subscriptionOfferCodeOneTimeUseCodes", "subscriptionOfferCodeOneTimeUseCodes",
-		offerDoc("subscriptionOfferCodeOneTimeUseCodes", attrs, rel, nil))
+	r, err := offerPostDoc(wctx, env, "/v1/"+kind, kind, offerDoc(kind, attrs, rel, nil))
 	if err != nil {
+		if hint := nonApprovedIAPHint(err); hint != nil {
+			return nil, hint
+		}
 		err = fmt.Errorf("create one-time codes: %w", err)
 		if prcUnknown(err) && !errors.Is(err, tool.ErrOutcomeUnknown) {
 			// Apple may have minted the batch: never retry blindly. A repeat
@@ -157,23 +170,12 @@ func offerCodesGenerate(ctx context.Context, env *tool.Env, in offerCodesIn) (*t
 	if a, ok := r.Bool("active"); ok {
 		out.Active = &a
 	}
-	return offerCodeValues(ctx, env, &out)
+	return offerCodeValues(ctx, env, &out, campaign.family)
 }
 
 // offerOneTimeWindow is how far back a same-shaped batch counts as the
 // result of an earlier generate call.
 const offerOneTimeWindow = time.Hour
-
-// offerOneTimeBatches lists the one-time code batches of a campaign.
-func offerOneTimeBatches(ctx context.Context, env *tool.Env, codeID string) ([]tool.Resource, error) {
-	res, err := env.ASC.List(ctx, "/v1/subscriptionOfferCodes/"+url.PathEscape(codeID)+"/oneTimeUseCodes", tool.ListOptions{
-		Fields: map[string][]string{"subscriptionOfferCodeOneTimeUseCodes": {"numberOfCodes", "expirationDate", "createdDate", "environment", "active"}},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list one-time code batches: %w", err)
-	}
-	return res.Data, nil
-}
 
 // offerRecentBatch finds a batch with the requested count, expiry and
 // environment created within offerOneTimeWindow of now.
@@ -200,7 +202,7 @@ func offerRecentBatch(batches []tool.Resource, in offerCodesIn, now time.Time) (
 }
 
 // offerCodesValidate checks generate arguments before any request.
-func offerCodesValidate(in offerCodesIn) error {
+func offerCodesValidate(in offerCodesIn, now time.Time) error {
 	if in.OfferCodeID == "" && (in.ProductID == "" || in.Campaign == "") {
 		return tool.InvalidArgs("pass offer_code_id, or product_id and campaign")
 	}
@@ -218,6 +220,10 @@ func offerCodesValidate(in offerCodesIn) error {
 		if in.CustomCode != "" {
 			return tool.InvalidArgs("custom_code applies to type custom only")
 		}
+		if err := validateBatchSize(in); err != nil {
+			return err
+		}
+		return validateCodeExpiry(in.ExpirationDate, now)
 	case offerCodeCustom:
 		if c := in.CustomCode; c == "" || strings.ContainsAny(c, " \t\r\n") {
 			return tool.InvalidArgs("custom_code is required and must not contain whitespace")
@@ -231,49 +237,24 @@ func offerCodesValidate(in offerCodesIn) error {
 	return nil
 }
 
-// offerCodeCampaign resolves the offer-code campaign id.
-func offerCodeCampaign(ctx context.Context, env *tool.Env, in offerCodesIn) (string, error) {
-	if in.OfferCodeID != "" {
-		return in.OfferCodeID, nil
-	}
-	app, err := env.Resolve.App(ctx, in.App)
-	if err != nil {
-		return "", err
-	}
-	sub, found, err := offerFindSub(ctx, env, app.ID, in.ProductID)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", offerSubNotFound(in.ProductID)
-	}
-	r, _, ok, err := offerExisting(ctx, env, sub.ID, offerKindCode, func(r tool.Resource) bool { return r.Str("name") == in.Campaign }) // trusted: comparison only
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", &tool.ErrNotFound{
-			Kind: "offer code campaign", Ref: in.Campaign, Hint: "create it with offers_create kind offer_code",
-			Next: []tool.NextStep{{Tool: "offers_list", Args: map[string]any{"product_id": in.ProductID}}},
+func offerExistingCustom(rows []tool.Resource, out offerCodesResultOut) (*tool.Result, error) {
+	matched := false
+	for _, r := range rows {
+		if !strings.EqualFold(r.Str("customCode"), out.CustomCode) {
+			continue
+		}
+		matched = true
+		active, known := r.Bool("active")
+		expiry, _, _ := strings.Cut(r.Str("expirationDate"), "T")
+		if n, ok := r.Int("numberOfCodes"); ok && n == out.NumberOfCodes && expiry == out.ExpirationDate && (!known || active) {
+			offerFillCustom(&out, r)
+			return tool.Already(out), nil
 		}
 	}
-	return r.ID, nil
-}
-
-// offerFindCustom looks up a campaign's custom code (case-insensitive).
-func offerFindCustom(ctx context.Context, env *tool.Env, codeID, code string) (tool.Resource, bool, error) {
-	res, err := env.ASC.List(ctx, "/v1/subscriptionOfferCodes/"+url.PathEscape(codeID)+"/customCodes", tool.ListOptions{
-		Fields: map[string][]string{"subscriptionOfferCodeCustomCodes": {"customCode", "numberOfCodes", "expirationDate", "active"}},
-	})
-	if err != nil {
-		return tool.Resource{}, false, fmt.Errorf("list custom codes: %w", err)
+	if matched {
+		return nil, tool.InvalidArgs("custom code exists with a different redemption limit, expiry or active state; use another custom_code")
 	}
-	for _, r := range res.Data {
-		if strings.EqualFold(r.Str("customCode"), code) {
-			return r, true, nil
-		}
-	}
-	return tool.Resource{}, false, nil
+	return nil, nil
 }
 
 func offerFillCustom(out *offerCodesResultOut, r tool.Resource) {
@@ -295,12 +276,11 @@ func offerFillCustom(out *offerCodesResultOut, r tool.Resource) {
 // offerCodeValues downloads a one-time batch's code values (CSV) into the
 // confined file offer-codes/<batch_id>.csv; the values never reach the agent.
 // Apple generates them asynchronously; a 404 or empty file means "not yet".
-func offerCodeValues(ctx context.Context, env *tool.Env, out *offerCodesResultOut) (*tool.Result, error) {
+func offerCodeValues(ctx context.Context, env *tool.Env, out *offerCodesResultOut, family codeFamily) (*tool.Result, error) {
 	body, _, err := env.ASC.Download(ctx, tool.Request{
-		Path: "/v1/subscriptionOfferCodeOneTimeUseCodes/" + url.PathEscape(out.ID) + "/values", Accept: "text/csv",
+		Path: "/v1/" + family.codeType(offerCodeOneTime) + "/" + url.PathEscape(out.ID) + "/values", Accept: "text/csv",
 	})
-	var ae *tool.APIError
-	if err != nil && (!errors.As(err, &ae) || ae.Status != http.StatusNotFound) {
+	if err != nil && !tool.IsNotFound(err) {
 		return nil, fmt.Errorf("download code values: %w", err)
 	}
 	codes, perr := offerParseCodes(body)

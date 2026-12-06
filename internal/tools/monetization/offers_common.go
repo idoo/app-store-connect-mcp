@@ -43,7 +43,7 @@ type offerSub struct {
 type offerPriceIn struct {
 	Territory    string `json:"territory" jsonschema:"territory id, e.g. USA"`
 	Price        string `json:"price,omitempty" jsonschema:"customer price in the territory currency, e.g. 0.99; resolved to Apple's price point"`
-	PricePointID string `json:"price_point_id,omitempty" jsonschema:"subscriptionPricePoints id (instead of price)"`
+	PricePointID string `json:"price_point_id,omitempty" jsonschema:"subscriptionPricePoints id (instead of price); IAP: inAppPurchasePricePoints id"`
 }
 
 // offerPrice is a resolved territory price. PricePoint is empty for free

@@ -36,12 +36,14 @@ type Agent struct {
 	run                    func(...string) error
 }
 
+// New returns the keepalive LaunchAgent of profile under home; run executes launchctl.
 func New(home, profile string, run func(...string) error) Agent {
 	label := Label(profile)
 	domain := "gui/" + strconv.Itoa(os.Getuid())
 	return Agent{filepath.Join(home, "Library", "LaunchAgents", label+".plist"), domain, domain + "/" + label, run}
 }
 
+// Launchctl runs /bin/launchctl with a 5 s limit, never exposing its output.
 func Launchctl(ctx context.Context) func(...string) error {
 	return func(args ...string) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -148,6 +150,7 @@ func (a Agent) write(data []byte) error {
 	return os.Rename(f.Name(), a.plist)
 }
 
+// Remove unloads the job and deletes its plist.
 func (a Agent) Remove() error {
 	// Stop advertising an installed job before unloading it, so a server
 	// starting now doesn't try to repair an intentional uninstall.

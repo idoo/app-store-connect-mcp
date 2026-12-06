@@ -295,16 +295,17 @@ func TestOfferCodesGenerateOneTimeWithValues(t *testing.T) {
 	k := newKit(t)
 	// An older batch of the same shape does not block a new one.
 	k.ASC.Handle(http.MethodGet, offerOneTimeListPath, http.StatusOK, jsonapiDoc(
-		`[`+offerBatchDoc("ot0", 25, "2026-12-31", "2025-11-01T10:00:00Z")+`]`))
+		`[`+offerBatchDoc("ot0", 500, "2026-06-30", "2025-11-01T10:00:00Z")+`]`))
 	k.ASC.Handle(http.MethodPost, "/v1/subscriptionOfferCodeOneTimeUseCodes", http.StatusCreated,
-		`{"data":{"type":"subscriptionOfferCodeOneTimeUseCodes","id":"otN","attributes":{"numberOfCodes":25,"active":true}}}`)
-	csv := "Code\n"
-	for i := range 25 {
-		csv += "CODE" + string(rune('A'+i)) + "X9\n"
+		`{"data":{"type":"subscriptionOfferCodeOneTimeUseCodes","id":"otN","attributes":{"numberOfCodes":500,"active":true}}}`)
+	var csv strings.Builder
+	csv.WriteString("Code\n")
+	for i := range 500 {
+		fmt.Fprintf(&csv, "CODE%03dX9\n", i)
 	}
-	k.ASC.HandleFixture(http.MethodGet, "/v1/subscriptionOfferCodeOneTimeUseCodes/{id}/values", tooltest.Fixture{Status: http.StatusOK, Body: []byte(csv)})
+	k.ASC.HandleFixture(http.MethodGet, "/v1/subscriptionOfferCodeOneTimeUseCodes/{id}/values", tooltest.Fixture{Status: http.StatusOK, Body: []byte(csv.String())})
 
-	args := `{"offer_code_id":"oc1","type":"one_time","number_of_codes":25,"expiration_date":"2026-12-31"`
+	args := `{"offer_code_id":"oc1","type":"one_time","number_of_codes":500,"expiration_date":"2026-06-30"`
 	prev := tooltest.MustOK(t, tooltest.Call(t, mustTool(t, "offer_codes_generate"), k.Env, args+`}`))
 	if pv := tooltest.JSON(t, prev.Data); !strings.Contains(pv, `"needs_confirm"`) || len(k.ASC.Mutations()) != 0 {
 		t.Fatalf("preview = %s", pv)
@@ -313,15 +314,15 @@ func TestOfferCodesGenerateOneTimeWithValues(t *testing.T) {
 	res := tooltest.MustOK(t, tooltest.Call(t, mustTool(t, "offer_codes_generate"), k.Env, args+`,"confirm":true}`))
 	tooltest.AssertGolden(t, "testdata/offers/one_time_requests.json", offerMutationBodies(t, k))
 	out := tooltest.Decode[offerCodesResultOut](t, res)
-	if out.ID != "otN" || out.Count != 25 || out.Sensitive == "" || out.File != filepath.Join(k.Files.Root, "offer-codes", "otN.csv") {
+	if out.ID != "otN" || out.Count != 500 || out.Sensitive == "" || out.File != filepath.Join(k.Files.Root, "offer-codes", "otN.csv") {
 		t.Fatalf("out = %+v", out)
 	}
 	// Code values go to the confined file, never to the agent.
-	if js := tooltest.JSON(t, res.Data); strings.Contains(js, "CODEAX9") {
+	if js := tooltest.JSON(t, res.Data); strings.Contains(js, "CODE000X9") {
 		t.Fatalf("result leaks code values: %s", js)
 	}
 	file, err := k.Files.ReadFile("offer-codes/otN.csv")
-	if err != nil || !strings.HasPrefix(string(file), "code\nCODEAX9\n") || strings.Count(string(file), "\n") != 26 {
+	if err != nil || !strings.HasPrefix(string(file), "code\nCODE000X9\n") || strings.Count(string(file), "\n") != 501 {
 		t.Fatalf("codes file = %q, %v", file, err)
 	}
 	// Redeemable codes never get committed: the directory ignores itself.
@@ -335,6 +336,8 @@ func TestOfferCodesGenerateOneTimeWithValues(t *testing.T) {
 
 func TestOfferCodesValuesPending(t *testing.T) {
 	k := newKit(t)
+	k.ASC.Handle(http.MethodGet, "/v1/inAppPurchaseOfferCodeOneTimeUseCodes/{id}", http.StatusInternalServerError, `{"errors":[{"code":"UNEXPECTED_ERROR"}]}`)
+	k.ASC.Handle(http.MethodGet, "/v1/subscriptionOfferCodeOneTimeUseCodes/{id}", http.StatusOK, jsonapiDoc(`{"type":"subscriptionOfferCodeOneTimeUseCodes","id":"otN"}`))
 	k.ASC.Handle(http.MethodGet, "/v1/subscriptionOfferCodeOneTimeUseCodes/{id}/values", http.StatusNotFound,
 		`{"errors":[{"status":"404","code":"NOT_FOUND","title":"not found"}]}`)
 	res := tooltest.MustOK(t, tooltest.Call(t, mustTool(t, "offer_codes_generate"), k.Env, `{"batch_id":"otN"}`))
@@ -402,10 +405,10 @@ func TestOfferCodesOneTimeRecentBatchIsAlready(t *testing.T) {
 	k := newKit(t)
 	// FakeClock is 2026-01-02T03:04:05Z; this batch is 24 minutes old.
 	k.ASC.Handle(http.MethodGet, offerOneTimeListPath, http.StatusOK, jsonapiDoc(
-		`[`+offerBatchDoc("ot1", 25, "2026-12-31", "2026-01-02T02:40:00Z")+`]`))
+		`[`+offerBatchDoc("ot1", 500, "2026-06-30", "2026-01-02T02:40:00Z")+`]`))
 	k.Elicit(true)
 	res := tooltest.MustOK(t, tooltest.Call(t, mustTool(t, "offer_codes_generate"), k.Env,
-		`{"offer_code_id":"oc1","type":"one_time","number_of_codes":25,"expiration_date":"2026-12-31","confirm":true}`))
+		`{"offer_code_id":"oc1","type":"one_time","number_of_codes":500,"expiration_date":"2026-06-30","confirm":true}`))
 	got := tooltest.Decode[map[string]any](t, res)
 	if got["already"] != true || got["id"] != "ot1" || len(k.ASC.Mutations()) != 0 {
 		t.Fatalf("result = %v, mutations = %v", got, requestLog(k.ASC.Mutations()))
@@ -423,7 +426,7 @@ func TestOfferCodesOneTimeServerErrorIsOutcomeUnknown(t *testing.T) {
 		`{"errors":[{"status":"500","code":"UNEXPECTED_ERROR","title":"boom"}]}`)
 	k.Elicit(true)
 	res := tooltest.Call(t, mustTool(t, "offer_codes_generate"), k.Env,
-		`{"offer_code_id":"oc1","type":"one_time","number_of_codes":25,"expiration_date":"2026-12-31","confirm":true}`)
+		`{"offer_code_id":"oc1","type":"one_time","number_of_codes":500,"expiration_date":"2026-06-30","confirm":true}`)
 	tooltest.MustFail(t, res, "outcome_unknown")
 	if n := len(k.ASC.RequestsTo(http.MethodPost, "/v1/subscriptionOfferCodeOneTimeUseCodes")); n != 1 {
 		t.Fatalf("%d mint POSTs, want exactly 1", n)

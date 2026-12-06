@@ -3,8 +3,8 @@
     "body": {
       "data": {
         "attributes": {
-          "expirationDate": "2026-12-31",
-          "numberOfCodes": 25
+          "expirationDate": "2026-06-30",
+          "numberOfCodes": 500
         },
         "relationships": {
           "offerCode": {

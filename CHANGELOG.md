@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-06
+
+### Added
+
+- Offer codes for one-time in-app purchases. `offers_create` with `kind: "offer_code"` and a non-consumable, consumable or non-renewing `product_id` creates an IAP campaign; `free: true` makes it free in every territory where the purchase is available, or pass `prices` / `equalize`. Use a non-consumable for a lifetime unlock. `mode` and `duration` are required only for subscriptions. An existing campaign with the same name and terms answers `already`.
+- `offer_codes_generate` takes an IAP campaign (`offer_code_id`, or `product_id` + `campaign`): one-time batches go to `offer-codes/<batch_id>.csv` as for subscriptions, custom codes are reused when they already exist, and `batch_id` re-downloads IAP batches too. Batch sizes and expiry are checked before any Apple call; Apple's “IAP not approved” refusal says to test with sandbox codes first.
+- Skill `app-store-connect-mcp-offer-codes`: giving out lifetime or discount codes and delivering the unlock in the app without breaking subscriptions.
+
+### Changed
+
+- `offer_codes_generate` refuses one-time batch sizes and expiry dates Apple rejects (production: the fixed sizes from 500, at most six months ahead; sandbox: 10 to 10,000) before calling Apple, for subscriptions too.
+
 ### Fixed
 
 - `web_login` replaces an abandoned sign-in window when its launcher exits or its sign-in timeout expires, and reports why. It leaves a live sign-in alone (`login_window_open`); silent renewals never replace a sign-in window.
@@ -587,7 +599,8 @@ First public release.
 - Team and individual API keys, profiles, keychain storage, and per-project `.hamn.toml` pins that can only narrow permissions.
 - Ships via Homebrew, signed release binaries, Docker, a Claude Desktop `.mcpb` and the MCP Registry, plus agent skills you install with `hamn skills install`.
 
-[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/idoo/app-store-connect-mcp/compare/4c721a56e4da...v0.29.1
 [0.29.0]: https://github.com/idoo/app-store-connect-mcp/compare/ac9f25290e29...4c721a56e4da

@@ -102,7 +102,7 @@ jobs:
         if: always()
         run: |
           mkdir -p drift-out
-          cp -r internal/spec docs drift-out/
+          cp -R internal/spec docs drift-out/
           cp /tmp/gen.log drift-out/gen.log 2>/dev/null || echo "generator did not run" > drift-out/gen.log
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -142,13 +142,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           branch="spec-drift/${SPEC_SHA:0:12}"
-          if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
+          open_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open_pr" ]; then
             echo "PR for $branch already open"; exit 0
           fi
           gunzip -c internal/spec/index.json.gz | jq -r '.ops[] | "\(.m) \(.p) \(.id)"' | sort > /tmp/ops-old.txt
           rm -rf internal/spec docs
-          cp -r /tmp/drift-out/spec internal/spec
-          cp -r /tmp/drift-out/docs docs
+          cp -R /tmp/drift-out/spec internal/spec
+          cp -R /tmp/drift-out/docs docs
           gunzip -c internal/spec/index.json.gz | jq -r '.ops[] | "\(.m) \(.p) \(.id)"' | sort > /tmp/ops-new.txt || true
           added=$(comm -13 /tmp/ops-old.txt /tmp/ops-new.txt || true)
           removed=$(comm -23 /tmp/ops-old.txt /tmp/ops-new.txt || true)
