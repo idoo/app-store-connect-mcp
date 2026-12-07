@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+### Added
+
+- `compliance_get` reads the China mainland AI-generated content and Security Assessment declarations, their verification status, filing details and CHN availability. `compliance_set` previews and saves a No for either or both after human approval; Yes declarations and document uploads stay in App Store Connect.
+
 ## [0.31.0] - 2026-12-06
 
 ### Added

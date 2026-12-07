@@ -82,7 +82,7 @@ type previewBody struct {
 // A confirm the human did not approve is refused with [ErrPreviewRequired]
 // unless a preview of the same arguments came first (single use).
 func RequireConfirm(ctx context.Context, env *Env, confirm bool, p PlanPreview) (context.Context, *Result) {
-	return requireConfirm(ctx, env, confirm, nil, p, false)
+	return requireConfirm(ctx, env, confirm, nil, p, flagApprovalDefault)
 }
 
 // RequireConfirmTarget is [RequireConfirm] for tools whose arguments resolve
@@ -91,7 +91,7 @@ func RequireConfirm(ctx context.Context, env *Env, confirm bool, p PlanPreview) 
 // confirmation with the args, so a confirm whose target resolves differently
 // from the previewed one is refused and needs a new preview.
 func RequireConfirmTarget(ctx context.Context, env *Env, confirm bool, target any, p PlanPreview) (context.Context, *Result) {
-	return requireConfirm(ctx, env, confirm, target, p, false)
+	return requireConfirm(ctx, env, confirm, target, p, flagApprovalDefault)
 }
 
 // RequireHumanConfirm is [RequireConfirm] with human approval forced for this
@@ -100,15 +100,31 @@ func RequireConfirmTarget(ctx context.Context, env *Env, confirm bool, target an
 // other branches proceed via [Unconfirmed]. Without elicitation it is refused
 // unless the profile sets AllowNoElicit.
 func RequireHumanConfirm(ctx context.Context, env *Env, confirm bool, p PlanPreview) (context.Context, *Result) {
-	return requireConfirm(ctx, env, confirm, nil, p, true)
+	return requireConfirm(ctx, env, confirm, nil, p, flagApprovalHuman)
 }
 
-func requireConfirm(ctx context.Context, env *Env, confirm bool, target any, p PlanPreview, human bool) (context.Context, *Result) {
+// RequirePreviewedHumanTarget requires both a matching preview and an
+// explicit human approval. Neither NoConfirm nor AllowNoElicit substitutes
+// for them on a regulatory declaration.
+func RequirePreviewedHumanTarget(ctx context.Context, env *Env, confirm bool, target any, p PlanPreview) (context.Context, *Result) {
+	return requireConfirm(ctx, env, confirm, target, p, flagApprovalPreviewAndHuman)
+}
+
+type flagApprovalMode int
+
+const (
+	flagApprovalDefault flagApprovalMode = iota
+	flagApprovalHuman
+	flagApprovalPreviewAndHuman
+)
+
+func requireConfirm(ctx context.Context, env *Env, confirm bool, target any, p PlanPreview, mode flagApprovalMode) (context.Context, *Result) {
 	c, res := gateCall(ctx, env, ConfirmByFlag)
 	if res != nil {
 		return nil, res
 	}
-	human = human || c.meta.RequireHuman
+	human := mode != flagApprovalDefault || c.meta.RequireHuman
+	strict := mode == flagApprovalPreviewAndHuman
 	bound := any(c.args)
 	if target != nil {
 		fp, err := Fingerprint(target)
@@ -120,7 +136,7 @@ func requireConfirm(ctx context.Context, env *Env, confirm bool, target any, p P
 		m["_target"] = fp
 		bound = m
 	}
-	if !confirm && !env.NoConfirm {
+	if !confirm && (!env.NoConfirm || strict) {
 		// Without a plan store the preview is still returned; the confirm
 		// then fails closed in Claim unless a human approves.
 		_, _ = env.Plans.Propose(ctx, c.meta.Name, bound, FlagFingerprint, p)
@@ -133,7 +149,11 @@ func requireConfirm(ctx context.Context, env *Env, confirm bool, target any, p P
 	if res := approve(ctx, env, c, p, human, ""); res != nil {
 		return nil, res
 	}
-	if c.approvedBy == ApprovedAgent && !env.NoConfirm {
+	if strict && c.approvedBy != ApprovedHuman {
+		c.approvedBy = ""
+		return nil, Fail(fmt.Errorf("%s: %w", c.meta.Name, ErrHumanRequired))
+	}
+	if strict || c.approvedBy == ApprovedAgent && !env.NoConfirm {
 		if err := env.Plans.Claim(ctx, c.meta.Name, bound); err != nil {
 			c.approvedBy = ""
 			if target != nil {

@@ -972,6 +972,71 @@
     "confirm": "none"
   },
   {
+    "name": "compliance_get",
+    "toolset": "web",
+    "class": "R",
+    "title": "Read China mainland app compliance",
+    "description": "Read the app's AI-generated content and Security Assessment answers, verification status and filing details (Apple ID session), and whether CHN is selected for availability (API key).",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true,
+      "title": "Read China mainland app compliance"
+    },
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "name, bundle id, SKU or id; default pinned",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "default_toolset": false,
+    "needs_team_key": false,
+    "confirm": "none"
+  },
+  {
+    "name": "compliance_set",
+    "toolset": "web",
+    "class": "W",
+    "title": "Declare China mainland app compliance",
+    "description": "Save a No for either or both China mainland declarations. Omitted answers stay unchanged. Preview, then confirm:true and human approval. For Yes and documents, use App Compliance on the web.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Declare China mainland app compliance"
+    },
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "aigc": {
+          "description": "false declares no AI-generated or synthetic services in China mainland; omit to keep unchanged",
+          "type": "boolean"
+        },
+        "app": {
+          "description": "name, bundle id, SKU or id; default pinned",
+          "type": "string"
+        },
+        "confirm": {
+          "description": "true after the preview",
+          "type": "boolean"
+        },
+        "security_assessment": {
+          "description": "false declares no features requiring a Security Assessment in China mainland; omit to keep unchanged",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "default_toolset": false,
+    "needs_team_key": false,
+    "confirm": "human"
+  },
+  {
     "name": "developer_api_describe",
     "toolset": "developer",
     "class": "R",

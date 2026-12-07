@@ -282,6 +282,41 @@ func TestPortalComplianceForms(t *testing.T) {
 	}
 }
 
+func TestPortalAppComplianceWrites(t *testing.T) {
+	base := tool.AppCompliancePath + ciTeam + "/entities/100/forms"
+	form := base + "/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	c, _, sleeps, hits := portalHarness(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	b := map[string]string{"entityId": "100"}
+	if err := c.JSON(devWriteCtx(t), http.MethodPost, base, b, nil); !errors.Is(err, tool.ErrWritesDisabled) {
+		t.Fatalf("disabled: %v", err)
+	}
+	c.SetAllowWrites(true)
+	for _, s := range []struct{ method, path string }{
+		{http.MethodPost, base + "?write=true"},
+		{http.MethodPost, form},
+		{http.MethodPut, base},
+		{http.MethodPut, form + "/decrypted"},
+		{http.MethodDelete, form},
+	} {
+		if err := c.JSON(devWriteCtx(t), s.method, s.path, b, nil); err == nil {
+			t.Fatalf("allowed %s %s", s.method, s.path)
+		}
+	}
+	if err := c.JSON(context.Background(), http.MethodPost, base, b, nil); !errors.Is(err, tool.ErrWritesDisabled) || hits.Load() != 0 {
+		t.Fatal("ungated mutation", err)
+	}
+	for _, s := range []struct{ method, path string }{{http.MethodPost, base}, {http.MethodPut, form}} {
+		if err := c.JSON(devWriteCtx(t), s.method, s.path, b, nil); !errors.Is(err, tool.ErrOutcomeUnknown) {
+			t.Fatalf("%s: %v", s.method, err)
+		}
+	}
+	if hits.Load() != 2 || len(*sleeps) != 0 {
+		t.Fatal("a lost response was retried")
+	}
+}
+
 func TestPortalSendsHeadersAndDecodes(t *testing.T) {
 	var got http.Header
 	var gotBody, gotQuery string

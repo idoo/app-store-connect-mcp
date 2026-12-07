@@ -40,6 +40,7 @@ var portalPrefixes = []string{
 	"/WebObjects/iTunesConnect.woa/ra/paymentConsolidation/",
 	portalCIPrefix,
 	tool.ComplianceFormsPath,
+	tool.AppCompliancePath,
 }
 
 // portalCIPrefix is the Xcode Cloud web API. Only GETs reach it, except the
@@ -59,8 +60,15 @@ var portalCIWorkflowPut = regexp.MustCompile(`^/ci/api/teams/[0-9A-Fa-f-]{36}/pr
 // tool.ComplianceFormsPath is GET only.
 var portalFormWrite = regexp.MustCompile(`^/ppm/complianceform/v1/accounts/[0-9A-Fa-f-]{36}/contents/[0-9]{1,20}/requirements/[A-Za-z0-9_-]{1,64}/forms$`)
 
+const appFormsPattern = `^` + tool.AppCompliancePath + `[0-9a-fA-F-]{36}/entities/[0-9]{1,20}/forms`
+
+var (
+	portalAppFormCreate = regexp.MustCompile(appFormsPattern + `$`)
+	portalAppFormUpdate = regexp.MustCompile(appFormsPattern + `/[0-9a-fA-F-]{36}$`)
+)
+
 // portalFormApp finds the app id in a compliance form path.
-var portalFormApp = regexp.MustCompile(`(?:[?&]contentId=|/contents/)([0-9]{1,20})(?:[/&]|$)`)
+var portalFormApp = regexp.MustCompile(`(?:[?&](?:contentId|entity_id)=|/contents/|/entities/)([0-9]{1,20})(?:[/&]|$)`)
 
 // portalClient is [tool.Portal] over the human's web session. It shares the
 // env's session source with the iris client, never follows redirects and
@@ -93,8 +101,7 @@ func newPortalClient(src asc.SessionAuth, base, version string) *portalClient {
 	}
 }
 
-// SetAllowWrites turns the portal writes (portalCIPut, portalCIWorkflowPut,
-// portalFormWrite) on or off.
+// SetAllowWrites toggles the allow-listed portal writes.
 func (c *portalClient) SetAllowWrites(on bool) { c.allow.Store(on) }
 
 // portalPathAllowed reports whether p (query allowed) is an allowed portal
@@ -119,24 +126,22 @@ func portalPathAllowed(p string) bool {
 	return false
 }
 
-// JSON implements [tool.Portal]. GET and POST are reads (POST never on the
-// Xcode Cloud API or the compliance forms); the writes are portalCIPut,
-// portalCIWorkflowPut and portalFormWrite, which need writes allowed plus a
-// write-enabled call. A form write is never replayed: a 5xx or a lost
-// answer is [tool.ErrOutcomeUnknown]; the two Xcode Cloud PUTs are retried
-// like a read.
+// JSON implements [tool.Portal]. Form writes require a write context and
+// are never replayed after a lost response or a 5xx.
 func (c *portalClient) JSON(ctx context.Context, method, path string, body, out any) error {
 	if !portalPathAllowed(path) {
 		return fmt.Errorf("app: web portal: path %s not allowed", tool.SanitizeText(path))
 	}
 	ci := strings.HasPrefix(path, portalCIPrefix)
-	form := strings.HasPrefix(path, tool.ComplianceFormsPath)
+	form := strings.HasPrefix(path, tool.ComplianceFormsPath) || strings.HasPrefix(path, tool.AppCompliancePath)
 	formWrite := false
 	switch {
 	case method == http.MethodGet, method == http.MethodPost && !ci && !form:
 	case method == http.MethodPut && body == nil && portalCIPut.MatchString(path),
 		method == http.MethodPut && body != nil && portalCIWorkflowPut.MatchString(path),
-		(method == http.MethodPost || method == http.MethodPut) && body != nil && portalFormWrite.MatchString(path):
+		(method == http.MethodPost || method == http.MethodPut) && body != nil && portalFormWrite.MatchString(path),
+		method == http.MethodPost && body != nil && portalAppFormCreate.MatchString(path),
+		method == http.MethodPut && body != nil && portalAppFormUpdate.MatchString(path):
 		if !c.allow.Load() || !tool.IsWrite(ctx) {
 			return fmt.Errorf("app: web portal: %s %s: %w", method, tool.SanitizeText(path), tool.ErrWritesDisabled)
 		}
@@ -227,7 +232,7 @@ func (c *portalClient) do(ctx context.Context, method, path string, payload []by
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if strings.HasPrefix(path, tool.ComplianceFormsPath) {
+	if strings.HasPrefix(path, tool.ComplianceFormsPath) || strings.HasPrefix(path, tool.AppCompliancePath) {
 		c.formHeaders(req, path)
 	}
 	rctx, cancel := context.WithTimeout(ctx, asc.DefaultRequestTimeout)
@@ -263,7 +268,12 @@ func (c *portalClient) formHeaders(req *http.Request, path string) {
 	req.Header.Set("Origin", c.base)
 	referer := c.base + "/apps"
 	if m := portalFormApp.FindStringSubmatch(path); m != nil {
-		referer += "/" + m[1] + "/distribution/info"
+		referer += "/" + m[1] + "/distribution/"
+		if strings.HasPrefix(path, tool.AppCompliancePath) {
+			referer += "compliance"
+		} else {
+			referer += "info"
+		}
 	}
 	req.Header.Set("Referer", referer)
 }
