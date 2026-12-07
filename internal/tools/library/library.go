@@ -406,7 +406,10 @@ type existing struct {
 
 func readPlacements(ctx context.Context, env *tool.Env, locType, locID string) ([]existing, error) {
 	res, err := env.ASC.List(ctx, "/v1/"+locType+"/"+locID+"/placements", tool.ListOptions{
-		Query: url.Values{"sort": {"placementGroupPosition"}}, Limit: 200, MaxItems: 1000,
+		// ASC omits placement-to-asset linkage unless the media are included.
+		Include: []string{"image", "video"},
+		Fields:  map[string][]string{"appAssetLibraryImages": {"state"}, "appAssetLibraryVideos": {"state"}},
+		Query:   url.Values{"sort": {"placementGroupPosition"}}, Limit: 200, MaxItems: 1000,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read placements of %s: %w", locID, err)

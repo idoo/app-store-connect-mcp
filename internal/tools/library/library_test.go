@@ -201,8 +201,15 @@ func (f *fake) routes() {
 			return strings.Compare(a.id, b.id)
 		})
 		out := []res{}
+		included := strings.Split(req.Query.Get("include"), ",")
 		for _, p := range ps {
-			out = append(out, p.res(f))
+			r := p.res(f)
+			for rel := range r.Rels {
+				if !slices.Contains(included, rel) {
+					delete(r.Rels, rel)
+				}
+			}
+			out = append(out, r)
 		}
 		return tooltest.Fixture{Status: 200, Body: doc(t, out)}
 	}
@@ -587,6 +594,11 @@ func TestUniversalCreativeTwoPlacements(t *testing.T) {
 	slices.Sort(types)
 	if len(f.assets) != 1 || !slices.Equal(types, []string{typeSearch, typeHeader}) {
 		t.Fatalf("assets = %d, placement types = %v", len(f.assets), types)
+	}
+	// Replacing the same creative must keep both existing placements.
+	again := plan(t, k, `{"app":"app1","dir":"lib","mode":"replace"}`)
+	if again.Status != "no_changes" || len(again.Already) != 2 || len(again.Create)+len(again.Delete)+len(again.Order) != 0 {
+		t.Fatalf("replace planned changes to the existing creative: %+v", again)
 	}
 }
 

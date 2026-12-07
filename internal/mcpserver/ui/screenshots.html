@@ -16,16 +16,24 @@ table{border-collapse:collapse;width:100%;font-size:12px}th,td{padding:4px 6px;b
 "use strict";const SCREEN="screenshots";
 
 function stateBadge(st){return badge(/FAIL/.test(st)?"block":st==="COMPLETE"?"ok":"warn")}
+function placementCard(title,placements){const card=el("div","card"),tiles=el("div","tiles"),names={APP_STORE_SEARCH_RESULTS_ASSET:"Search results",PRODUCT_PAGE_HEADER_ASSET:"Product page header",APP_SCREENSHOT:"Screenshot",APP_PREVIEW:"Preview"};
+ add(card,el("strong",null,title));
+ for(const p of placements){const t=el("div","tile");add(t,el("div",null,names[p.type]||str(p.type)),ut(p.file_name),el("div","muted",str(p.state)));add(tiles,t)}
+ return add(card,tiles)}
 function render(root,d){const v=d.version||{},cov=d.coverage||{};
  add(root,add(el("h1"),ut(d.app&&d.app.name),el("span",null," · "+str(d.platform)+" "+str(v.version)+" ("+str(v.state)+")")));
  if(d.version_source==="live_fallback"||d.note)add(root,add(el("div","card"),badge("info"),el("span",null," "+(d.note?str(d.note):"Showing the live version: no editable version exists."))));
+ if(d.library_error)add(root,el("div","warn",str(d.library_error)));
+ if(d.coverage){
  const cc=el("div","card");add(cc,add(el("div","row"),badge(arr(cov.missing_required).length?"block":"ok"),el("strong","grow","Required display types")));
  add(cc,el("div","txt",arr(cov.required).map(g=>arr(g).join(" or ")).join(", ")||"none"));
  if(arr(cov.missing_required).length)add(cc,el("div","block","Missing: "+arr(cov.missing_required).map(str).join(", ")));
- if(cov.note)add(cc,el("div","muted",str(cov.note)));add(root,cc);
+ if(cov.note)add(cc,el("div","muted",str(cov.note)));add(root,cc)}
  const fb=arr(cov.falls_back_to_primary);
- for(const l of arr(d.locales)){const sets=arr(l.screenshot_sets),pv=arr(l.preview_sets);if(!sets.length&&!pv.length)continue;
+ for(const l of arr(d.locales)){const sets=arr(l.screenshot_sets),pv=arr(l.preview_sets),lib=arr(l.library),creatives=arr(l.creatives);if(!sets.length&&!pv.length&&!lib.length&&!creatives.length)continue;
   add(root,el("h2",null,str(l.locale)+(l.locale===cov.primary_locale?" (primary)":"")));
+  if(creatives.length)add(root,placementCard("Store creatives",creatives));
+  for(const g of lib)add(root,placementCard(str(g.group),arr(g.placements)));
   for(const s of sets.concat(pv)){const card=el("div","card"),items=arr(s.screenshots||s.previews),tiles=el("div","tiles");
    add(card,add(el("div","row"),el("strong","grow",str(s.display)),el("span","muted",items.length+" item(s)")));
    for(const it of items){const t=el("div","tile");add(t,el("div",null,(it.order!=null?it.order+". ":"")+str(it.file_name)),add(el("div","row"),stateBadge(str(it.state)),el("span","muted",it.width?it.width+"×"+it.height:"")));add(tiles,t)}
