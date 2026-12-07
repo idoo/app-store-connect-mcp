@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-07
+
+### Fixed
+
+- `library_plan` in `replace` mode recognises header and search results placements that are already in place, so planning again answers `no_changes` instead of deleting and recreating them.
+- The `screenshots_list` view shows header and search results creatives and Asset Library groups, including locales that have no screenshot sets.
+
 ## [0.32.0] - 2026-12-07
 
 ### Added
@@ -605,7 +612,8 @@ First public release.
 - Team and individual API keys, profiles, keychain storage, and per-project `.hamn.toml` pins that can only narrow permissions.
 - Ships via Homebrew, signed release binaries, Docker, a Claude Desktop `.mcpb` and the MCP Registry, plus agent skills you install with `hamn skills install`.
 
-[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.1...HEAD
+[0.32.1]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.29.1...v0.30.0
