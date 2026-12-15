@@ -4,6 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+## [0.32.2] - 2026-12-15
+
+### Security
+
+- Binaries and container images now use Go 1.27.5 for the `net/http` security fixes. Building from source requires Go 1.26.12 or later.
+
 ## [0.32.1] - 2026-12-07
 
 ### Fixed
@@ -612,7 +618,8 @@ First public release.
 - Team and individual API keys, profiles, keychain storage, and per-project `.hamn.toml` pins that can only narrow permissions.
 - Ships via Homebrew, signed release binaries, Docker, a Claude Desktop `.mcpb` and the MCP Registry, plus agent skills you install with `hamn skills install`.
 
-[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.1...HEAD
+[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.2...HEAD
+[0.32.2]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.1...v0.32.2
 [0.32.1]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.30.0...v0.31.0
