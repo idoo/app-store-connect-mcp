@@ -114,7 +114,7 @@ func startApp(ctx context.Context, o Options, bundle, owner string) (context.Con
 	if err != nil {
 		return nil, func() {}, err
 	}
-	allocCtx, cancelAlloc := remote.NewAllocator(ctx, ws, remote.NoModifyURL)
+	allocCtx, cancelAlloc := remote.NewAllocator(ctx, ws)
 	rootCtx, cancelRoot := chromedp.NewContext(allocCtx)
 	cancelTab := func() {}
 	cleanup := func() {
@@ -149,7 +149,7 @@ func startApp(ctx context.Context, o Options, bundle, owner string) (context.Con
 func closeApp(ws, profile, owner string) {
 	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	allocCtx, cancelAlloc := remote.NewAllocator(cctx, ws, remote.NoModifyURL)
+	allocCtx, cancelAlloc := remote.NewAllocator(cctx, ws)
 	bctx, cancelB := chromedp.NewContext(allocCtx)
 	_, _ = chromedp.CallBrowser(bctx, cdpbrowser.Close, cdp.Empty{})
 	cancelB()
