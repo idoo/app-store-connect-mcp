@@ -61,13 +61,23 @@ var detectDefault = func() defaultBrowser {
 }
 
 // macDefaultExe finds the executable of a trusted, vendor-signed install of
-// bundle id, or "".
+// bundle id, or "". The usual install locations come first; Spotlight is asked
+// only when they miss, because mds attributes every file it returns to this
+// binary and macOS then lists it under Privacy & Security › Files & Folders,
+// once per installed version path.
 func macDefaultExe(id, name, home string) string {
 	team := macTeamID(id)
 	if team == "" {
 		return ""
 	}
-	for _, app := range macAppPaths(id, name, home) {
+	if exe := firstVendorExe(macStandardPaths(name, home), id, team, home); exe != "" {
+		return exe
+	}
+	return firstVendorExe(macSpotlightPaths(id, home), id, team, home)
+}
+
+func firstVendorExe(apps []string, id, team, home string) string {
+	for _, app := range apps {
 		resolved, err := filepath.EvalSymlinks(app)
 		if err != nil || !trustedAppDir(resolved, home) || !vendorSigned(resolved, id, team) {
 			continue
@@ -84,11 +94,19 @@ func macDefaultExe(id, name, home string) string {
 	return ""
 }
 
-// macAppPaths lists candidate .app bundles for a bundle id: Spotlight hits
-// inside the Applications folders first, then the usual install locations.
-// Spotlight also indexes copies in repos, Downloads and mounted images; those
-// are dropped.
-func macAppPaths(id, name, home string) []string {
+// macStandardPaths lists the usual install locations of an app.
+func macStandardPaths(name, home string) []string {
+	apps := []string{filepath.Join("/Applications", name+".app")}
+	if home != "" {
+		apps = append(apps, filepath.Join(home, "Applications", name+".app"))
+	}
+	return apps
+}
+
+// macSpotlightPaths lists Spotlight hits for a bundle id inside the
+// Applications folders. Spotlight also indexes copies in repos, Downloads and
+// mounted images; those are dropped.
+func macSpotlightPaths(id, home string) []string {
 	var apps []string
 	if out, err := runCmd("mdfind", "kMDItemCFBundleIdentifier == '"+strings.ReplaceAll(id, "'", "")+"'c"); err == nil {
 		for _, l := range strings.Split(string(out), "\n") {
@@ -96,10 +114,6 @@ func macAppPaths(id, name, home string) []string {
 				apps = append(apps, l)
 			}
 		}
-	}
-	apps = append(apps, filepath.Join("/Applications", name+".app"))
-	if home != "" {
-		apps = append(apps, filepath.Join(home, "Applications", name+".app"))
 	}
 	return apps
 }

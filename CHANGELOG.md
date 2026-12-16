@@ -4,6 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+## [0.32.3] - 2026-12-16
+
+### Fixed
+
+- On macOS, the server no longer gets a new entry under Privacy & Security › Files & Folders after each upgrade when your default browser is in its usual location. It checks `/Applications` and `~/Applications` first and only searches Spotlight if it can't verify the browser there.
+
 ## [0.32.2] - 2026-12-15
 
 ### Security
@@ -618,7 +624,8 @@ First public release.
 - Team and individual API keys, profiles, keychain storage, and per-project `.hamn.toml` pins that can only narrow permissions.
 - Ships via Homebrew, signed release binaries, Docker, a Claude Desktop `.mcpb` and the MCP Registry, plus agent skills you install with `hamn skills install`.
 
-[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.2...HEAD
+[Unreleased]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.3...HEAD
+[0.32.3]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.2...v0.32.3
 [0.32.2]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.1...v0.32.2
 [0.32.1]: https://github.com/idoo/app-store-connect-mcp/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/idoo/app-store-connect-mcp/compare/v0.31.0...v0.32.0

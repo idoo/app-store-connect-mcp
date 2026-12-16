@@ -39,7 +39,7 @@ func fakeRunner(t *testing.T, mdfind string, verifyOK bool, signInfo string, cal
 	}
 }
 
-func TestMacAppPathsDropsUntrustedSpotlightHits(t *testing.T) {
+func TestMacSpotlightPathsDropsUntrustedHits(t *testing.T) {
 	var calls []fakeCall
 	home := "/Users/x"
 	fakeRunner(t, strings.Join([]string{
@@ -51,15 +51,29 @@ func TestMacAppPathsDropsUntrustedSpotlightHits(t *testing.T) {
 		"/Applications/Google/Google Chrome.app",
 		"/Users/x/Applications/Chrome Apps/Google Chrome.app",
 	}, "\n"), true, "", &calls)
-	got := macAppPaths("com.google.Chrome", "Google Chrome", home)
+	got := macSpotlightPaths("com.google.Chrome", home)
 	want := []string{
 		"/Applications/Google/Google Chrome.app",
 		"/Users/x/Applications/Chrome Apps/Google Chrome.app",
-		"/Applications/Google Chrome.app",
-		"/Users/x/Applications/Google Chrome.app",
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("macAppPaths = %q, want %q", got, want)
+		t.Fatalf("macSpotlightPaths = %q, want %q", got, want)
+	}
+}
+
+// An install in the usual place is found without Spotlight: each mdfind run
+// adds this binary to Privacy & Security › Files & Folders.
+func TestMacDefaultExeSkipsSpotlightForStandardInstall(t *testing.T) {
+	home, _ := fakeApp(t)
+	var calls []fakeCall
+	fakeRunner(t, "", true, "Identifier=com.google.Chrome\nTeamIdentifier=EQHXZ8M8AV\n", &calls)
+	if got := macDefaultExe("com.google.Chrome", "Google Chrome", home); got == "" {
+		t.Fatal("standard install not found")
+	}
+	for _, c := range calls {
+		if c.name == "mdfind" {
+			t.Fatalf("ran mdfind although the standard install verified: %v", calls)
+		}
 	}
 }
 
