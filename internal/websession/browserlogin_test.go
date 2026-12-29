@@ -129,7 +129,7 @@ func TestBrowserLogin(t *testing.T) {
 	if c := cookieByName(sess, trust.Name); c.Path != trust.Path || c.Domain != trust.Domain || !c.Expires.Equal(future) {
 		t.Fatal("lost path, domain or expiry of trust cookie")
 	}
-	if gotReq.StartURL != apps || gotReq.FrameScript == "" || gotReq.CookieDomain == nil || !gotReq.CookieDomain(trust.Domain) || gotReq.CookieDomain(other.Domain) {
+	if gotReq.StartURL != apps || gotReq.CookieDomain == nil || !gotReq.CookieDomain(trust.Domain) || gotReq.CookieDomain(other.Domain) {
 		t.Fatal("incorrect browser sign-in request")
 	}
 	if gotOpts.Headless || gotOpts.ProfileDir == "" {
@@ -195,8 +195,8 @@ func TestBrowserLoginLogsVerifyErrorOnce(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	ck := []browser.Cookie{{Name: "myacinfo", Value: "SECRET", Domain: ".apple.com", Path: "/"}}
 	stubBrowser(t, func(ctx context.Context, _ browser.Options, r browser.Request) (browser.Result, error) {
-		if r.FrameScript != "" || r.NeedsHuman("https://appstoreconnect.apple.com/login") {
-			t.Fatal("silent SSO must not attach to sign-in iframes or stop at a login redirect")
+		if r.NeedsHuman("https://appstoreconnect.apple.com/login") {
+			t.Fatal("silent SSO must not stop at a login redirect")
 		}
 		for range 3 {
 			clk.add(verifyEvery)
@@ -338,13 +338,5 @@ func TestBrowserProfileDir(t *testing.T) {
 	got := BrowserProfileDir("/s", "../evil")
 	if filepath.Dir(got) != filepath.Join("/s", "web", "browser") || strings.Contains(got, "..") {
 		t.Fatalf("unsafe name not hashed: %q", got)
-	}
-}
-
-func TestRememberMeScriptMarksOnce(t *testing.T) {
-	for _, s := range []string{"remember-me", rememberAttr, "el.click()", "hasAttribute"} {
-		if !strings.Contains(rememberMeScript, s) {
-			t.Errorf("script lacks %q", s)
-		}
 	}
 }

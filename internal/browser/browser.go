@@ -8,9 +8,6 @@ import (
 	"os"
 	"time"
 
-	cdpbrowser "github.com/chromedp/cdproto/browser"
-	"github.com/chromedp/cdproto/cdp"
-	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/storage"
@@ -70,11 +67,6 @@ type Request struct {
 	// NeedsHuman reports that pageURL is an interactive sign-in page; in a
 	// headless run Login then returns ErrInteractionRequired at once. Optional.
 	NeedsHuman func(pageURL string) bool
-	// FrameScript is JavaScript evaluated best-effort in every frame,
-	// including cross-origin (OOPIF) iframes, on every poll, e.g. to tick a
-	// "Keep me signed in" checkbox. It runs in an isolated world per document
-	// and must be idempotent. Errors are ignored. Optional.
-	FrameScript string
 }
 
 // Result is what Login captured.
@@ -215,20 +207,11 @@ type session struct {
 func (s *session) open(url string) error {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	if s.headless {
-		v, err := chromedp.CallBrowser(ctx, cdpbrowser.GetVersion, cdp.Empty{})
-		if err != nil {
-			return s.wrap(ErrDisconnected)
-		}
-		if _, err := chromedp.Call(ctx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: headfulUA(v.UserAgent)}); err != nil {
-			return s.wrap(ErrDisconnected)
-		}
-	}
 	if _, err := chromedp.Call(ctx, page.Navigate, page.NavigateParams{URL: url}); err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return s.wrap(ErrDisconnected)
 		}
-		if _, _, err := s.page(chromedp.Targets); err != nil {
+		if _, err := s.page(chromedp.Targets); err != nil {
 			return err
 		}
 		return s.wrap(errors.New("browser: could not open the sign-in page"))
@@ -240,18 +223,15 @@ type listTargets func(context.Context) ([]*target.Info, error)
 
 // poll runs the sign-in loop until Check accepts the cookies.
 func (s *session) poll(r Request, list listTargets, cookies func(context.Context) ([]*network.Cookie, error)) ([]Cookie, error) {
-	frames := newFrameRunner(s.ctx, r.FrameScript)
-	defer frames.close()
 	retryingCookies := false
 	for {
 		if err := s.sleep(); err != nil {
 			return nil, err
 		}
-		tab, infos, err := s.page(list)
+		tab, err := s.page(list)
 		if err != nil {
 			return nil, err
 		}
-		frames.run(infos)
 		ctx, cancel := context.WithTimeout(s.ctx, readTimeout)
 		raw, err := cookies(ctx)
 		cancel()
@@ -294,31 +274,31 @@ func (s *session) sleep() error {
 	return s.wrap(nil)
 }
 
-// A successful GetTargets is authoritative for the original tab. Reuse its
-// snapshot for the URL and iframe list; never follow another page.
-func (s *session) page(list listTargets) (*target.Info, []*target.Info, error) {
+// A successful GetTargets is authoritative for the original tab. Never
+// follow another page if that tab disappears.
+func (s *session) page(list listTargets) (*target.Info, error) {
 	for attempt := 0; ; attempt++ {
 		ctx, cancel := context.WithTimeout(s.ctx, readTimeout)
 		infos, err := list(ctx)
 		cancel()
 		if ended := s.wrap(nil); ended != nil {
-			return nil, nil, ended
+			return nil, ended
 		}
 		if err == nil {
 			for _, t := range infos {
 				if t != nil && t.TargetID == s.targetID {
-					return t, infos, nil
+					return t, nil
 				}
 			}
-			return nil, nil, ErrClosed
+			return nil, ErrClosed
 		}
 		// Retry a transient read once, on the same connection. chromedp
 		// can report a lost connection before it cancels s.ctx.
 		if attempt != 0 || errors.Is(err, context.Canceled) {
-			return nil, nil, ErrDisconnected
+			return nil, ErrDisconnected
 		}
 		if err := s.sleep(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 }

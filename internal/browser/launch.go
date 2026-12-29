@@ -94,8 +94,6 @@ func startExec(ctx context.Context, o Options, exe, owner string) (context.Conte
 		chromedp.ExecPath(exe),
 		chromedp.UserDataDir(o.ProfileDir),
 		chromedp.Flag(ownerSwitch, owner),
-		chromedp.Flag("enable-automation", false),
-		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("use-mock-keychain", mock),
 		chromedp.Flag("password-store", passwordStore),
 	)
@@ -151,7 +149,7 @@ func startApp(ctx context.Context, o Options, bundle, owner string) (context.Con
 	if err := chromedp.Do(bctx); err != nil {
 		// The page may have disappeared between discovery and attach.
 		s := session{parent: ctx, ctx: rootCtx, targetID: id}
-		if _, _, err := s.page(chromedp.Targets); err != nil {
+		if _, err := s.page(chromedp.Targets); err != nil {
 			return nil, cleanup, err
 		}
 		return nil, cleanup, ErrDisconnected

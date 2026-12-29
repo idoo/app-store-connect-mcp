@@ -22,8 +22,6 @@ const (
 	// verifyEvery bounds /olympus/v1/session checks while the cookies that
 	// identify the sign-in (myacinfo, dqsid) stay the same.
 	verifyEvery = 10 * time.Second
-	// rememberAttr marks a checkbox the script already ticked once.
-	rememberAttr = "data-ascmcp-remember"
 )
 
 // Keep the same sign-in hosts as before, but include every cookie path.
@@ -34,26 +32,6 @@ func browserCookieDomain(domain string) bool {
 	}
 	return false
 }
-
-// rememberMeScript ticks Apple's "Keep me signed in" checkbox once per
-// element; a human who unticks it afterwards is respected.
-const rememberMeScript = `(function(){
-if (location.origin !== "https://idmsa.apple.com" && location.origin !== "https://appstoreconnect.apple.com") return;
-var seen = new Set();
-var boxes = [];
-var add = function(el){ if (el && el.type === "checkbox" && !seen.has(el)) { seen.add(el); boxes.push(el); } };
-add(document.querySelector('input#remember-me[type=checkbox]'));
-document.querySelectorAll('input[type=checkbox]').forEach(function(el){
-  if (/remember/i.test(el.id || "") || /remember/i.test(el.name || "")) { add(el); return; }
-  var lab = el.closest("label") || (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
-  if (lab && /remember|keep me signed in/i.test(lab.textContent || "")) { add(el); }
-});
-boxes.forEach(function(el){
-  if (el.disabled || el.hasAttribute("` + rememberAttr + `")) { return; }
-  el.setAttribute("` + rememberAttr + `", "1");
-  if (!el.checked) { el.click(); }
-});
-})();`
 
 // browserLogin is browser.Login; tests replace it.
 var browserLogin = browser.Login
@@ -95,10 +73,8 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 		o.Now = time.Now
 	}
 	c := &browserCheck{hc: o.HTTP, now: o.Now, log: logw, interactive: !o.Headless, stage: "Opening App Store Connect."}
-	script := ""
 	if !o.Headless {
-		script = rememberMeScript
-		_, _ = fmt.Fprintln(logw, "Sign in to App Store Connect. If Apple asks, choose Trust to keep this dedicated profile signed in. Leave the window open even after your apps appear. It closes automatically once the session is verified.")
+		_, _ = fmt.Fprintln(logw, "Sign in to App Store Connect. If Apple offers “Keep me signed in” or “Trust”, choose whether to use them for this dedicated profile. Leave the window open even after your apps appear. It closes automatically once the session is verified.")
 	}
 	_, err := browserLogin(ctx, browser.Options{
 		ProfileDir:  o.ProfileDir,
@@ -111,7 +87,6 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 		CookieDomain: browserCookieDomain,
 		Check:        c.check,
 		NeedsHuman:   needsHuman,
-		FrameScript:  script,
 	})
 	if err == nil && c.sess == nil {
 		err = errors.New("the browser finished without a verified session")

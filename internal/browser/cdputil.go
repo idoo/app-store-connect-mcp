@@ -30,11 +30,6 @@ func cdpExpires(sec float64) time.Time {
 	return time.Unix(whole, int64((sec-float64(whole))*1e9)).UTC()
 }
 
-// headfulUA strips the headless marker from a browser user agent.
-func headfulUA(ua string) string {
-	return strings.ReplaceAll(ua, "HeadlessChrome", "Chrome")
-}
-
 // pageLabel is a page URL safe for error messages: scheme, host and path,
 // without query or fragment (they can carry one-time tokens).
 func pageLabel(raw string) string {

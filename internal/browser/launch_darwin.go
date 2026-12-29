@@ -35,7 +35,6 @@ func launchApp(ctx context.Context, bundle, profile, owner string) (string, erro
 		"--remote-debugging-port=0",
 		"--no-first-run",
 		"--no-default-browser-check",
-		"--disable-blink-features=AutomationControlled",
 	}
 	// Same cookie encryption as the headless exec launch, or silent renewal
 	// could not decrypt this profile's cookies.

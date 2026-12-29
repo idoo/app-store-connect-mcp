@@ -47,13 +47,6 @@ func TestCaptureCookies(t *testing.T) {
 	}
 }
 
-func TestHeadfulUA(t *testing.T) {
-	in := "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/141.0.0.0 Safari/537.36"
-	if got := headfulUA(in); got != "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36" {
-		t.Errorf("headfulUA = %q", got)
-	}
-}
-
 func TestCandidates(t *testing.T) {
 	mac := candidates("darwin", "/Users/u", nil)
 	if mac[0] != "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" || mac[1] != "/Users/u/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" {
