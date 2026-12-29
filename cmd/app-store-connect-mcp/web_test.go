@@ -80,6 +80,26 @@ func webSandbox(t *testing.T) (teamPosts func() []string) {
 	}
 }
 
+func TestWebLoginCheckOutageKeepsSavedSession(t *testing.T) {
+	webSandbox(t)
+	calls := fakeBrowser(t, true)
+	if _, _, err := runCLI(t, "Cookie: myacinfo=GOODSECRET", "web", "import", "-"); err != nil {
+		t.Fatal(err)
+	}
+	healthy := webHTTPClient
+	webHTTPClient = &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("offline")
+	})}
+	if _, _, err := runCLI(t, "", "web", "login"); err == nil || len(*calls) > 0 {
+		t.Fatalf("outage: %v, browser calls %d", err, len(*calls))
+	}
+	webHTTPClient = healthy
+	out, _, err := runCLI(t, "", "web", "login")
+	if err != nil || !strings.Contains(out, "Already signed in") || len(*calls) > 0 {
+		t.Fatalf("recovered: %v, %q, browser calls %d", err, out, len(*calls))
+	}
+}
+
 type rtFunc func(*http.Request) (*http.Response, error)
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

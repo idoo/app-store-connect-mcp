@@ -162,6 +162,7 @@ func TestWebLoginErrorHints(t *testing.T) {
 		code string
 	}{
 		{fmt.Errorf("sign in: %w", browser.ErrClosed), errLoginClosed.Code},
+		{fmt.Errorf("sign in: %w", browser.ErrDisconnected), "login_disconnected"},
 		{fmt.Errorf("sign in: %w", context.DeadlineExceeded), errLoginTimeout.Code},
 		{fmt.Errorf("sign in: %w", browser.ErrNoBrowser), errLoginNoBrowser.Code},
 		{fmt.Errorf("check: %w", tool.ErrWebSessionRequired), tool.ErrWebSessionRequired.Code},
@@ -183,6 +184,18 @@ func TestWebLoginErrorHints(t *testing.T) {
 	}
 	for range 2 {
 		tooltest.MustFail(t, tooltest.Call(t, mustTool(t, "web_login"), k.Env, `{}`), "login_window_open")
+	}
+}
+
+func TestWebLoginReportsLastStageWithoutReplayingPrivateLog(t *testing.T) {
+	k := loginKit(t)
+	k.Env.WebLogin = func(_ context.Context, log func(string)) (tool.WebAccount, error) {
+		log("private@example.com")
+		return tool.WebAccount{}, fmt.Errorf("verifying the session: %w", browser.ErrDisconnected)
+	}
+	b := tooltest.MustFail(t, tooltest.Call(t, mustTool(t, "web_login"), k.Env, `{}`), "login_disconnected")
+	if !strings.Contains(b.Message, "verifying the session") || strings.Contains(b.Message, "private@example.com") {
+		t.Fatalf("unexpected diagnostics: %+v", b)
 	}
 }
 

@@ -119,12 +119,17 @@ var (
 	}
 	errLoginClosed = &tool.Error{
 		Code:    "login_cancelled",
-		Message: "the browser window was closed before sign-in finished",
-		Hint:    "ask the user whether they want to sign in; call web_login again only after they agree",
+		Message: "the sign-in tab disappeared before verification finished",
+		Hint:    "ask before trying again; leave the window open even after the apps appear. It closes automatically",
+	}
+	errLoginDisconnected = &tool.Error{
+		Code:    "login_disconnected",
+		Message: "lost contact with the sign-in browser",
+		Hint:    "the browser may have quit or disconnected. Ask before trying again; leave the sign-in window open until it closes automatically",
 	}
 	errLoginTimeout = &tool.Error{
 		Code:    "login_timeout",
-		Message: "sign-in timed out: nobody finished signing in in the browser window",
+		Message: "the sign-in window timed out before the session could be verified",
 		Hint:    "ask the user to be ready at the computer, then call web_login again",
 	}
 	errLoginNoBrowser = &tool.Error{
@@ -207,8 +212,8 @@ func webLogin(ctx context.Context, env *tool.Env, _ webLoginIn) (*tool.Result, e
 		return tool.OK(webLoginOut{
 			Status: "pending",
 			Log:    run.progressSummary(),
-			Next: "ask the user to sign in when the window appears, then call web_login " +
-				"again until status is ok",
+			Next: "ask the user to sign in and leave the window open even after the apps appear. " +
+				"It closes automatically. Call web_login again while status is pending",
 		}), nil
 	case <-ctx.Done():
 		detach()
@@ -232,6 +237,8 @@ func explainLoginError(err error) error {
 	switch {
 	case errors.Is(err, browser.ErrClosed):
 		return fmt.Errorf("%w: %w", errLoginClosed, err)
+	case errors.Is(err, browser.ErrDisconnected):
+		return fmt.Errorf("%w: %w", errLoginDisconnected, err)
 	case errors.Is(err, browser.ErrProfileInUse):
 		return fmt.Errorf("%w: %w", errLoginWindowOpen, err)
 	case errors.Is(err, context.DeadlineExceeded):

@@ -42,7 +42,8 @@ web login reuses a still-valid session unless --force. The browser is your defau
 Chromium-based (Chrome, Brave, Edge, ...), else another installed Chromium, else a downloaded
 Chrome for Testing; ` + browser.EnvBrowser + `=PATH (or "` + browser.Bundled + `") or --browser PATH picks one.
 The web session powers the opt-in "web" toolset (create app records, App Privacy).
-MCP tools never see your Apple ID, password or cookies; the password and 2FA code are never stored.`
+Leave the browser window open even after the apps appear. It closes automatically.
+The password and 2FA code are never stored.`
 
 // webToolsHint tells the user how to turn the web toolset on.
 const webToolsHint = `Web tools: start with --toolsets +web or call toolsets {"action":"enable","toolsets":["web"]}`
@@ -69,7 +70,10 @@ func webClient() *http.Client {
 	if webHTTPClient != nil {
 		return webHTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // webOptions are the flags shared by the web subcommands.
@@ -248,15 +252,21 @@ func webLoginCmd(ctx context.Context, o webOptions, profile, stateDir string, st
 
 // webAlreadySignedIn reports done=true when the stored session still
 // validates; a --team that differs from its team is switched in place.
-// A missing, expired or uncheckable session means sign in again.
+// Only a missing or expired session calls for a new sign-in.
 func webAlreadySignedIn(ctx context.Context, o webOptions, profile string, store websession.Store, stdout io.Writer) (bool, error) {
 	sess, err := store.Load(profile)
+	if errors.Is(err, websession.ErrNoSession) {
+		return false, nil
+	}
 	if err != nil {
-		return false, nil //nolint:nilerr // no usable stored session: sign in
+		return false, err
 	}
 	info, err := websession.Validate(ctx, webClient(), sess, webNow())
+	if errors.Is(err, websession.ErrExpired) {
+		return false, nil
+	}
 	if err != nil {
-		return false, nil //nolint:nilerr // expired or unreachable: sign in again
+		return false, errors.New("web login: could not check the saved session with Apple; no sign-in attempted. Check connectivity and try again")
 	}
 	if o.team != 0 && o.team != info.Provider.ID {
 		if info, err = applyTeam(ctx, sess, info, o.team); err != nil {

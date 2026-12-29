@@ -414,6 +414,114 @@ func TestSourceRenewBackoff(t *testing.T) {
 	}
 }
 
+func TestSourceReloadsAfterLocalExpiry(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	st := newMemStore()
+	old := srcSession()
+	for i := range old.Cookies {
+		old.Cookies[i].Expires = clk.now().Add(time.Minute)
+	}
+	_ = st.Save("p", old)
+	src := NewSource("p", st, clk.now)
+	src.SetRenewer(func(context.Context) (*Session, error) {
+		t.Fatal("renewed despite a usable stored session")
+		return nil, nil
+	})
+	if err := src.Authorize(t.Context(), irisReq(t)); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(time.Minute)
+	_ = st.Save("p", renewedSession("fresh"))
+	req := irisReq(t)
+	if err := src.Authorize(t.Context(), req); err != nil || !strings.Contains(req.Header.Get("Cookie"), "myacinfo=fresh") {
+		t.Fatalf("did not use the replacement after local expiry: %v", err)
+	}
+}
+
+func TestSourceReplacementDuringBackoff(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	st := newMemStore()
+	old := srcSession()
+	for i := range old.Cookies {
+		old.Cookies[i].Expires = clk.now()
+	}
+	_ = st.Save("p", old)
+	src := NewSource("p", st, clk.now)
+	fail := errors.New("sign-in required")
+	calls := 0
+	src.SetRenewer(func(context.Context) (*Session, error) {
+		calls++
+		return nil, fail
+	})
+	if err := src.Authorize(t.Context(), irisReq(t)); !errors.Is(err, fail) || !errors.Is(err, ErrExpired) {
+		t.Fatalf("first renewal: %v", err)
+	}
+	clk.add(time.Minute)
+	_ = st.Save("p", renewedSession("fresh"))
+	req := irisReq(t)
+	if err := src.Authorize(t.Context(), req); err != nil || !strings.Contains(req.Header.Get("Cookie"), "myacinfo=fresh") {
+		t.Fatalf("did not use the replacement during backoff: %v", err)
+	}
+	src.Expired()
+	if err := src.Authorize(t.Context(), irisReq(t)); !errors.Is(err, ErrExpired) || !errors.Is(err, fail) {
+		t.Fatalf("reused a rejected replacement or lost backoff: %v", err)
+	}
+	_ = st.Delete("p")
+	if err := src.Authorize(t.Context(), irisReq(t)); !errors.Is(err, ErrNoSession) || calls != 1 {
+		t.Fatalf("after logout: err=%v calls=%d", err, calls)
+	}
+}
+
+func TestSourceLoginDuringFailedRenewal(t *testing.T) {
+	st := newMemStore()
+	src := NewSource("p", st, nil)
+	src.SetRenewer(func(context.Context) (*Session, error) {
+		_ = st.Save("p", renewedSession("fresh"))
+		return renewedSession("stale"), errors.New("renewal failed")
+	})
+	req := irisReq(t)
+	if err := src.Authorize(t.Context(), req); err != nil || !strings.Contains(req.Header.Get("Cookie"), "myacinfo=fresh") {
+		t.Fatalf("concurrent sign-in did not win: %v", err)
+	}
+	if st.value("p", "myacinfo") != "fresh" {
+		t.Fatal("failed renewal overwrote the new session")
+	}
+}
+
+func TestSourceLogoutDuringRenewal(t *testing.T) {
+	st := newMemStore()
+	_ = st.Save("p", srcSession())
+	src := NewSource("p", st, nil)
+	if err := src.Authorize(t.Context(), irisReq(t)); err != nil {
+		t.Fatal(err)
+	}
+	src.Expired()
+	src.SetRenewer(func(context.Context) (*Session, error) {
+		_ = st.Delete("p")
+		return renewedSession("stale"), nil
+	})
+	if err := src.Authorize(t.Context(), irisReq(t)); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("logout during renewal: %v", err)
+	}
+	if _, err := st.Load("p"); !errors.Is(err, ErrNoSession) {
+		t.Fatal("renewal undid logout")
+	}
+}
+
+func TestSourceUnusableRenewalBacksOff(t *testing.T) {
+	src := NewSource("p", newMemStore(), nil)
+	calls := 0
+	src.SetRenewer(func(context.Context) (*Session, error) {
+		calls++
+		return &Session{}, nil
+	})
+	for range 2 {
+		if err := src.Authorize(t.Context(), irisReq(t)); !errors.Is(err, ErrExpired) || calls != 1 {
+			t.Fatalf("unusable renewal: err=%v calls=%d", err, calls)
+		}
+	}
+}
+
 func TestSourceRenewCancelledNoBackoff(t *testing.T) {
 	src := NewSource("p", newMemStore(), nil)
 	calls := 0

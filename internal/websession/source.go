@@ -98,7 +98,7 @@ func (s *Source) Authorize(ctx context.Context, req *http.Request) error {
 			s.mu.Unlock()
 			return err
 		}
-		if rerr := s.renewOnce(ctx); rerr != nil {
+		if rerr := s.renewOnce(ctx, req, errors.Is(err, ErrExpired)); rerr != nil {
 			return fmt.Errorf("%w (automatic renewal failed: %w)", err, rerr)
 		}
 		waited = true
@@ -109,30 +109,34 @@ func (s *Source) Authorize(ctx context.Context, req *http.Request) error {
 // session. renewable reports that the failure is a missing or rejected
 // session a renewal can fix. Callers hold s.mu.
 func (s *Source) headerLocked(req *http.Request) (h string, renewable bool, err error) {
-	if s.sess == nil {
-		sess, err := s.store.Load(s.profile)
-		switch {
-		case errors.Is(err, ErrNoSession):
-			return "", true, fmt.Errorf("%w: %w", tool.ErrWebSessionRequired, ErrNoSession)
-		case err != nil:
-			return "", false, fmt.Errorf("%w: %w", tool.ErrWebSessionRequired, err)
-		}
-		if s.dead != "" && Fingerprint(sess) == s.dead {
-			return "", true, fmt.Errorf("%w: session expired: %w", tool.ErrWebSessionRequired, ErrExpired)
-		}
-		s.sess, s.dead = sess, ""
+	host, path, now := req.URL.Hostname(), req.URL.Path, s.now()
+	if h = s.sess.CookieHeader(host, path, now); h != "" {
+		return h, false, nil
 	}
-	h = s.sess.CookieHeader(req.URL.Hostname(), req.URL.Path, s.now())
+	// A login or keepalive can replace locally expired cookies, even while
+	// browser renewal is backed off. Only cache a usable session.
+	s.sess = nil
+	sess, err := s.store.Load(s.profile)
+	switch {
+	case errors.Is(err, ErrNoSession):
+		return "", true, fmt.Errorf("%w: %w", tool.ErrWebSessionRequired, ErrNoSession)
+	case err != nil:
+		return "", false, fmt.Errorf("%w: %w", tool.ErrWebSessionRequired, err)
+	case s.dead != "" && Fingerprint(sess) == s.dead:
+		return "", true, fmt.Errorf("%w: session expired: %w", tool.ErrWebSessionRequired, ErrExpired)
+	}
+	h = sess.CookieHeader(host, path, now)
 	if h == "" {
 		return "", true, fmt.Errorf("%w: session expired: %w", tool.ErrWebSessionRequired, ErrExpired)
 	}
+	s.sess, s.dead = sess, ""
 	return h, false, nil
 }
 
 // renewOnce runs the renewer without s.mu; s.mu is held on entry and
 // released on return. Concurrent Authorize calls wait on s.renewing. A
 // cancelled ctx does not start the backoff.
-func (s *Source) renewOnce(ctx context.Context) error {
+func (s *Source) renewOnce(ctx context.Context, req *http.Request, hadSession bool) error {
 	ch := make(chan struct{})
 	s.renewing = ch
 	fn := s.renew
@@ -142,15 +146,26 @@ func (s *Source) renewOnce(ctx context.Context) error {
 	if err == nil && sess == nil {
 		err = errors.New("renewer returned no session")
 	}
-	var saveErr error
-	if err == nil {
-		saveErr = s.store.Save(s.profile, sess)
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.renewing = nil
 	close(ch)
+	// The browser runs unlocked. Prefer a concurrent sign-in, and don't
+	// write a session back over a logout or an unreadable store.
+	if ctx.Err() == nil {
+		_, renewable, loadErr := s.headerLocked(req)
+		switch {
+		case loadErr == nil:
+			return nil
+		case !renewable || (hadSession && errors.Is(loadErr, ErrNoSession)):
+			err = loadErr
+		case err == nil && sess.CookieHeader(req.URL.Hostname(), req.URL.Path, s.now()) == "":
+			err = ErrExpired
+		}
+	} else if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			s.renewFail, s.renewErr = s.now(), err
@@ -159,7 +174,7 @@ func (s *Source) renewOnce(ctx context.Context) error {
 	}
 	s.sess, s.dead = sess, ""
 	s.renewFail, s.renewErr = time.Time{}, nil
-	if saveErr == nil {
+	if s.store.Save(s.profile, sess) == nil {
 		// A failed save is retried by Observe's next critical change; the
 		// session still serves this process.
 		s.lastSave = s.now()

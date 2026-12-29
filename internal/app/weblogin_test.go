@@ -89,6 +89,61 @@ func TestWebLoginOpensBrowserAndSaves(t *testing.T) {
 	}
 }
 
+func TestWebLoginRedirectOpensOneWindow(t *testing.T) {
+	calls := webLoginHooks(t, true)
+	dir := t.TempDir()
+	store := websession.DefaultStore(dir)
+	if err := store.Save("p", &websession.Session{Cookies: []websession.Cookie{{Name: "myacinfo", Value: "OLD", Domain: ".apple.com"}}}); err != nil {
+		t.Fatal(err)
+	}
+	webValidate = func(ctx context.Context, hc *http.Client, s *websession.Session, now time.Time) (*websession.Info, error) {
+		hc.Transport = loginRedirectTransport{t}
+		return websession.Validate(ctx, hc, s, now)
+	}
+	acct, err := newWebLogin(dir, "p")(t.Context(), func(line string) { t.Log(line) })
+	if err != nil || acct.Reused || len(*calls) != 1 {
+		t.Fatalf("redirect: %v, reused %v, browser calls %d", err, acct.Reused, len(*calls))
+	}
+}
+
+type loginRedirectTransport struct{ t *testing.T }
+
+func (rt loginRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/olympus/v1/session" {
+		rt.t.Fatal("followed the redirect to HTML instead of opening the sign-in window")
+	}
+	return &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": {"/login?targetUrl=%2Fapps&authResult=FAILED"}},
+		Body:       http.NoBody,
+		Request:    req,
+	}, nil
+}
+
+func TestWebLoginFailedCheckDoesNotRequestCredentials(t *testing.T) {
+	calls := webLoginHooks(t, true)
+	dir := t.TempDir()
+	store := websession.DefaultStore(dir)
+	if err := store.Save("p", &websession.Session{Cookies: []websession.Cookie{{Name: "myacinfo", Value: "GOOD", Domain: ".apple.com"}}}); err != nil {
+		t.Fatal(err)
+	}
+	check := webValidate
+	webValidate = func(context.Context, *http.Client, *websession.Session, time.Time) (*websession.Info, error) {
+		return nil, fmt.Errorf("GET https://example.invalid/?private=1: %w", context.DeadlineExceeded)
+	}
+	login := newWebLogin(dir, "p")
+	log := func(line string) { t.Log(line) }
+	_, err := login(t.Context(), log)
+	if err == nil || tool.BodyFor(err).Error != "login_check_failed" || strings.Contains(err.Error(), "private") || len(*calls) != 0 {
+		t.Fatalf("check: %v, browser calls %d", err, len(*calls))
+	}
+	webValidate = check
+	acct, err := login(t.Context(), log)
+	if err != nil || !acct.Reused || len(*calls) != 0 {
+		t.Fatalf("reuse: %v, browser calls %d", err, len(*calls))
+	}
+}
+
 func TestWebLoginNoDisplay(t *testing.T) {
 	calls := webLoginHooks(t, false)
 	_, err := newWebLogin(t.TempDir(), "p")(context.Background(), func(string) {})

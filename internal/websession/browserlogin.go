@@ -94,11 +94,11 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	c := &browserCheck{hc: o.HTTP, now: o.Now, log: logw, interactive: !o.Headless}
+	c := &browserCheck{hc: o.HTTP, now: o.Now, log: logw, interactive: !o.Headless, stage: "Opening App Store Connect."}
 	script := ""
 	if !o.Headless {
 		script = rememberMeScript
-		_, _ = fmt.Fprintln(logw, "Sign in to App Store Connect in the browser window. If Apple asks whether to trust this browser, choose Trust to keep this dedicated profile signed in.")
+		_, _ = fmt.Fprintln(logw, "Sign in to App Store Connect. If Apple asks, choose Trust to keep this dedicated profile signed in. Leave the window open even after your apps appear. It closes automatically once the session is verified.")
 	}
 	_, err := browserLogin(ctx, browser.Options{
 		ProfileDir:  o.ProfileDir,
@@ -113,11 +113,11 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 		NeedsHuman:   needsHuman,
 		FrameScript:  script,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("websession: browser login: %w", err)
+	if err == nil && c.sess == nil {
+		err = errors.New("the browser finished without a verified session")
 	}
-	if c.sess == nil {
-		return nil, errors.New("websession: browser login: the browser finished without a verified session")
+	if err != nil {
+		return nil, fmt.Errorf("websession: browser login: %w. Last stage: %s", err, c.stage)
 	}
 	// The verified session, with any cookies Apple rolled while verifying:
 	// the browser's copy of the cookies may already be superseded.
@@ -127,16 +127,20 @@ func BrowserLogin(ctx context.Context, o BrowserLoginOptions) (*Session, error) 
 	sess.ProviderName = c.info.Provider.Name
 	sess.CreatedAt = o.Now()
 	sess.Source = "browser"
-	_, _ = fmt.Fprintf(logw, "Signed in as %s (team %s).\n", sess.AppleID, teamLabel(sess))
+	_, _ = fmt.Fprintln(logw, "App Store Connect session verified.")
 	return sess, nil
 }
 
-func teamLabel(s *Session) string {
-	if s.ProviderName != "" {
-		return s.ProviderName
-	}
-	return fmt.Sprint(s.ProviderID)
-}
+// Only fixed messages may enter progress or the final error. Even a normal
+// initial SSO redirect can have authResult=FAILED in its query string.
+const (
+	stageSignIn      = "On the Apple sign-in page; waiting for sign-in to finish."
+	stageReturned    = "Back on the Apple sign-in page after reaching App Store Connect; still waiting."
+	stageSession     = "Reached App Store Connect; waiting for a session."
+	stageVerifying   = "Verifying the App Store Connect session with Apple."
+	stageNotAccepted = "The session has not been accepted yet; still waiting."
+	stageUnavailable = "Session verification is unavailable; still waiting."
+)
 
 // browserCheck is the browser.Request Check: it verifies the captured
 // cookies against olympus, at most every verifyEvery unless myacinfo or
@@ -147,44 +151,72 @@ type browserCheck struct {
 	log         io.Writer
 	interactive bool
 
+	landed     bool
+	stage      string
 	lastPrint  string
 	lastVerify time.Time
-	lastErr    string
 	info       *Info
 	sess       *Session // the session that verified, with rolled cookies applied
 }
 
+func (c *browserCheck) progress(stage string) {
+	if c.stage != stage {
+		c.stage = stage
+		_, _ = fmt.Fprintln(c.log, stage)
+	}
+}
+
 func (c *browserCheck) check(ctx context.Context, pageURL string, cookies []browser.Cookie) (bool, error) {
+	landing, signIn := browserPage(pageURL)
+	if landing {
+		if !c.landed || c.stage == stageReturned {
+			c.progress(stageSession)
+		}
+		c.landed = true
+	}
 	// Do not close the visible window on a valid session cookie while the
 	// sign-in UI (including Apple's optional trust decision) is still open.
-	if c.interactive && !ascLandingPage(pageURL) {
-		return false, nil
+	if landing || !c.interactive {
+		now := c.now()
+		sess := &Session{Cookies: appleCookies(cookies, now)}
+		if fp := identityPrint(sess); fp != "" {
+			return c.verify(ctx, sess, fp, now), nil
+		}
 	}
-	now := c.now()
-	sess := &Session{Cookies: appleCookies(cookies, now)}
-	fp := identityPrint(sess)
-	if fp == "" {
-		return false, nil
+	switch {
+	case landing:
+		c.progress(stageSession)
+	case signIn && c.landed:
+		c.progress(stageReturned)
+	case signIn:
+		c.progress(stageSignIn)
 	}
+	return false, nil
+}
+
+func (c *browserCheck) verify(ctx context.Context, sess *Session, fp string, now time.Time) bool {
 	if fp == c.lastPrint && now.Sub(c.lastVerify) < verifyEvery {
-		return false, nil
+		return false
 	}
 	c.lastPrint, c.lastVerify = fp, now
+	// Retrying the same pending result must not alternate two log lines
+	// every verifyEvery. A close during any attempt still reports verification.
+	if c.stage != stageNotAccepted && c.stage != stageUnavailable {
+		c.progress(stageVerifying)
+	}
 	info, err := Validate(ctx, c.hc, sess, now)
 	switch {
 	case err == nil:
 		c.info, c.sess = info, sess
-		return true, nil
-	case errors.Is(err, ErrExpired) || ctx.Err() != nil:
-		return false, nil
+		return true
+	case ctx.Err() != nil:
+		c.stage = stageVerifying
+	case errors.Is(err, ErrExpired):
+		c.progress(stageNotAccepted)
 	default:
-		// Validate errors carry status codes or transport errors, never cookie values.
-		if msg := err.Error(); msg != c.lastErr {
-			c.lastErr = msg
-			_, _ = fmt.Fprintf(c.log, "Could not verify the App Store Connect session yet (%s); still waiting.\n", msg)
-		}
-		return false, nil
+		c.progress(stageUnavailable)
 	}
+	return false
 }
 
 // identityPrint hashes the myacinfo and dqsid values; "" without myacinfo.
@@ -225,10 +257,19 @@ func appleCookies(in []browser.Cookie, now time.Time) []Cookie {
 	return out
 }
 
-func ascLandingPage(pageURL string) bool {
+func browserPage(pageURL string) (landing, signIn bool) {
 	u, err := url.Parse(pageURL)
-	return err == nil && u.Scheme == "https" && u.Host == "appstoreconnect.apple.com" &&
-		u.Path != "/login" && !strings.HasPrefix(u.Path, "/login/")
+	if err != nil || u.Scheme != "https" {
+		return false, false
+	}
+	switch u.Host {
+	case "appstoreconnect.apple.com":
+		login := u.Path == "/login" || strings.HasPrefix(u.Path, "/login/")
+		return !login, login
+	case "idmsa.apple.com":
+		return false, true
+	}
+	return false, false
 }
 
 // An SSO redirect through /login or idmsa is not a request for input.

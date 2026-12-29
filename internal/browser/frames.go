@@ -57,26 +57,22 @@ func newFrameRunner(pageCtx context.Context, script string) *frameRunner {
 }
 
 // run evaluates the script once in every frame currently present.
-func (r *frameRunner) run() {
+func (r *frameRunner) run(infos []*target.Info) {
 	if r == nil {
 		return
 	}
 	r.page.eval(r.script)
-	r.syncIframes()
+	r.syncIframes(infos)
 	for _, s := range r.iframes {
 		s.eval(r.script)
 	}
 }
 
 // syncIframes attaches to new OOPIF targets and drops the ones that are gone.
-func (r *frameRunner) syncIframes() {
-	infos, err := chromedp.Targets(r.page.ctx)
-	if err != nil {
-		return
-	}
+func (r *frameRunner) syncIframes(infos []*target.Info) {
 	seen := make(map[target.ID]bool, len(infos))
 	for _, info := range infos {
-		if info == nil || info.Type != "iframe" {
+		if info == nil || info.Type != "iframe" || info.TargetID == "" {
 			continue
 		}
 		seen[info.TargetID] = true
@@ -84,14 +80,17 @@ func (r *frameRunner) syncIframes() {
 			continue
 		}
 		// Detach on cancel: closing the context must not close the iframe.
-		ctx, cancel := chromedp.NewContext(r.page.ctx, chromedp.WithTargetID(info.TargetID), chromedp.WithDetachOnCancel())
-		// The first Do attaches; it must not carry a short timeout, because
-		// the attached session lives as long as the context it ran with.
-		if err := chromedp.Do(ctx); err != nil {
+		live, stop := context.WithCancel(r.page.ctx)
+		ctx, cancel := chromedp.NewContext(live, chromedp.WithTargetID(info.TargetID), chromedp.WithDetachOnCancel())
+		// Bound the attach, not the lifetime of a successfully attached frame.
+		timer := time.AfterFunc(frameCallTimeout, stop)
+		err := chromedp.Do(ctx)
+		if !timer.Stop() || err != nil {
+			stop()
 			cancel()
 			continue
 		}
-		r.iframes[info.TargetID] = &frameSession{ctx: ctx, cancel: cancel, worlds: map[cdp.FrameID]frameWorld{}}
+		r.iframes[info.TargetID] = &frameSession{ctx: ctx, cancel: func() { stop(); cancel() }, worlds: map[cdp.FrameID]frameWorld{}}
 	}
 	for id, s := range r.iframes {
 		if !seen[id] {

@@ -135,8 +135,16 @@ func TestBrowserLogin(t *testing.T) {
 	if gotOpts.Headless || gotOpts.ProfileDir == "" {
 		t.Fatalf("options %+v", gotOpts)
 	}
-	if out := log.String(); strings.Contains(out, "GOOD") || strings.Contains(out, "BAD") || !strings.Contains(out, "Signed in as dev@example.com") {
-		t.Fatalf("log %q", out)
+	out := log.String()
+	for _, private := range []string{"GOOD", "BAD", "trust-fixture", sess.AppleID, sess.ProviderName} {
+		if strings.Contains(out, private) {
+			t.Fatalf("private session data in progress: %q", out)
+		}
+	}
+	for _, message := range []string{"Leave the window open even after your apps appear", "closes automatically", "Verifying", "not been accepted yet", "session verified"} {
+		if strings.Count(out, message) != 1 {
+			t.Fatalf("expected %q once in progress: %q", message, out)
+		}
 	}
 }
 
@@ -203,11 +211,91 @@ func TestBrowserLoginLogsVerifyErrorOnce(t *testing.T) {
 	if !errors.Is(err, browser.ErrInteractionRequired) {
 		t.Fatalf("err %v", err)
 	}
-	if n := strings.Count(log.String(), "Could not verify"); n != 1 || strings.Contains(log.String(), "SECRET") {
-		t.Fatalf("log %q", log.String())
+	if out := log.String(); strings.Count(out, "verification is unavailable") != 1 || strings.Count(out, "Verifying") != 1 ||
+		strings.Contains(out, "SECRET") || strings.Contains(out, "Leave the window open") || !strings.Contains(err.Error(), "verification is unavailable") {
+		t.Fatalf("log %q, err %v", out, err)
 	}
 	if ol.count() != 3 {
 		t.Fatalf("verifies %d", ol.count())
+	}
+}
+
+func TestBrowserLoginPending(t *testing.T) {
+	const login = ASCOrigin + "/login?targetUrl=%2Fapps&authResult=FAILED&state=PRIVATE"
+	const apps = ASCOrigin + "/apps/PRIVATE"
+	ck := []browser.Cookie{{Name: "myacinfo", Value: "PRIVATE", Domain: ".apple.com", Path: "/"}}
+	for _, tc := range []struct {
+		name  string
+		steps []pollStep
+		want  string
+		hits  int
+	}{
+		{"initial redirect", []pollStep{{page: login, cookies: ck}}, "waiting for sign-in to finish", 0},
+		{"landing without session", []pollStep{{page: login}, {page: apps}}, "waiting for a session", 0},
+		{"returned to login", []pollStep{{page: login}, {page: apps}, {page: login, cookies: ck}}, "Back on the Apple sign-in page", 0},
+		{"not accepted", []pollStep{{page: apps, cookies: ck}}, "not been accepted yet", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ol, hc := newOlympus(t)
+			clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+			stubBrowser(t, func(ctx context.Context, _ browser.Options, r browser.Request) (browser.Result, error) {
+				for _, step := range tc.steps {
+					for range 3 {
+						if done, err := r.Check(ctx, step.page, step.cookies); done || err != nil {
+							t.Fatalf("done=%v err=%v", done, err)
+						}
+					}
+				}
+				return browser.Result{}, browser.ErrClosed
+			})
+			var log bytes.Buffer
+			_, err := BrowserLogin(context.Background(), BrowserLoginOptions{ProfileDir: t.TempDir(), HTTP: hc, Now: clk.now, Log: &log})
+			if !errors.Is(err, browser.ErrClosed) || !strings.Contains(err.Error(), tc.want) || ol.count() != tc.hits {
+				t.Fatalf("err %v, verifies %d", err, ol.count())
+			}
+			if strings.Count(log.String(), tc.want) != 1 {
+				t.Fatalf("expected %q once in progress: %q", tc.want, log.String())
+			}
+			out := log.String() + err.Error()
+			for _, private := range []string{"PRIVATE", "https:", "targetUrl", "FAILED", "rejected"} {
+				if strings.Contains(out, private) {
+					t.Fatalf("unsafe or misleading diagnostic %q", out)
+				}
+			}
+		})
+	}
+}
+
+func TestBrowserLoginClosedDuringVerification(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 2 {
+			cancel() // window closes during the retry
+		}
+		return nil, errors.New("transport detail https://example.com/?token=PRIVATE")
+	})}
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	ck := []browser.Cookie{{Name: "myacinfo", Value: "PRIVATE", Domain: ".apple.com", Path: "/"}}
+	stubBrowser(t, func(_ context.Context, _ browser.Options, r browser.Request) (browser.Result, error) {
+		for range 2 {
+			clk.add(verifyEvery)
+			if done, err := r.Check(ctx, ASCOrigin+"/apps", ck); done || err != nil {
+				t.Fatalf("done=%v err=%v", done, err)
+			}
+		}
+		return browser.Result{}, browser.ErrClosed
+	})
+	var log bytes.Buffer
+	_, err := BrowserLogin(context.Background(), BrowserLoginOptions{ProfileDir: t.TempDir(), HTTP: hc, Now: clk.now, Log: &log})
+	if !errors.Is(err, browser.ErrClosed) || !strings.Contains(err.Error(), "Verifying") || !strings.Contains(log.String(), "verification is unavailable") {
+		t.Fatalf("err %v, log %q", err, log.String())
+	}
+	out := log.String() + err.Error()
+	if strings.Contains(out, "PRIVATE") || strings.Contains(out, "transport detail") || strings.Contains(out, "https:") {
+		t.Fatalf("leaked validation detail: %q", out)
 	}
 }
 

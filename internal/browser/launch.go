@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -24,12 +25,27 @@ const windowSize = "1100,900"
 // cleanup is always non-nil and closes the browser gracefully (cookies are
 // flushed to the profile), killing it if it does not exit.
 func start(ctx context.Context, o Options, exe, owner string) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, func() {}, err
+	}
+	// The first CDP call determines the lifetime of the browser. Disarm
+	// the startup timeout once attached instead of expiring a live window.
+	live, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(30*time.Second, cancel)
+	launch := startExec
 	if !o.Headless && canLaunchApp {
 		if bundle := appBundle(exe); bundle != "" {
-			return startApp(ctx, o, bundle, owner)
+			launch, exe = startApp, bundle
 		}
 	}
-	return startExec(ctx, o, exe, owner)
+	bctx, cleanup, err := launch(live, o, exe, owner)
+	if !timer.Stop() || errors.Is(err, context.Canceled) || errors.Is(err, chromedp.ErrStartTimeout) || (bctx != nil && bctx.Err() != nil) {
+		err = ErrDisconnected
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return bctx, func() { cleanup(); cancel() }, err
 }
 
 // cookieKey says how the profile's cookies are encrypted: mockKeychain and a
@@ -102,6 +118,9 @@ func startExec(ctx context.Context, o Options, exe, owner string) (context.Conte
 	}
 	// First call starts the browser; it must not carry the overall timeout.
 	if err := chromedp.Do(bctx); err != nil {
+		if bctx.Err() != nil {
+			return nil, cleanup, ErrDisconnected
+		}
 		return nil, cleanup, fmt.Errorf("browser: start %s: %w", exe, err)
 	}
 	return bctx, cleanup, nil
@@ -123,24 +142,47 @@ func startApp(ctx context.Context, o Options, bundle, owner string) (context.Con
 		cancelAlloc()
 		closeApp(ws, o.ProfileDir, owner)
 	}
-	infos, err := chromedp.CallBrowser(rootCtx, target.GetTargets, target.GetTargetsParams{})
+	id, err := initialTab(rootCtx, chromedp.Targets)
 	if err != nil {
-		return nil, cleanup, fmt.Errorf("browser: attach to %s: %w", bundle, err)
+		return nil, cleanup, err
 	}
-	var tabOpts []chromedp.ContextOption
-	for _, t := range infos.TargetInfos {
-		if t.Type == "page" {
-			tabOpts = append(tabOpts, chromedp.WithTargetID(t.TargetID))
-			break
-		}
-	}
-	bctx, cancelB := chromedp.NewContext(rootCtx, tabOpts...)
+	bctx, cancelB := chromedp.NewContext(rootCtx, chromedp.WithTargetID(id))
 	cancelTab = cancelB
 	if err := chromedp.Do(bctx); err != nil {
-		return nil, cleanup, fmt.Errorf("browser: attach to %s tab: %w", bundle, err)
+		// The page may have disappeared between discovery and attach.
+		s := session{parent: ctx, ctx: rootCtx, targetID: id}
+		if _, _, err := s.page(chromedp.Targets); err != nil {
+			return nil, cleanup, err
+		}
+		return nil, cleanup, ErrDisconnected
 	}
 	_, _ = chromedp.Call(bctx, page.BringToFront, cdp.Empty{})
 	return bctx, cleanup, nil
+}
+
+// LaunchServices may publish the DevTools port before the page exists.
+// Wait for the existing page: a context without a target opens a new window.
+// start bounds this first call without shortening the browser's lifetime.
+func initialTab(ctx context.Context, list listTargets) (target.ID, error) {
+	for range 20 {
+		infos, err := list(ctx)
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return "", ErrDisconnected
+		}
+		if err == nil {
+			for _, t := range infos {
+				if t != nil && t.Type == "page" && t.TargetID != "" {
+					return t.TargetID, nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ErrDisconnected
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return "", ErrDisconnected
 }
 
 // closeApp closes a browser we did not start as a child: Browser.close over a

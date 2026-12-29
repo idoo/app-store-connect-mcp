@@ -354,20 +354,39 @@ func newWebSource(profile, stateDir string) *websession.Source {
 func newWebLogin(stateDir, profile string) func(context.Context, func(string)) (tool.WebAccount, error) {
 	store := websession.DefaultStore(stateDir)
 	return func(ctx context.Context, log func(string)) (tool.WebAccount, error) {
-		hc := &http.Client{Timeout: 30 * time.Second}
-		if sess, err := store.Load(profile); err == nil {
-			if info, err := webValidate(ctx, hc, sess, time.Now()); err == nil {
+		// A redirect to the sign-in page is an expired session, not a 200 HTML response.
+		hc := &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		saved, err := store.Load(profile)
+		switch {
+		case err == nil:
+			info, err := webValidate(ctx, hc, saved, time.Now())
+			if err == nil {
 				// Keep the cookies Apple rolled while validating.
-				if err := store.Save(profile, sess); err != nil {
-					log("could not save the renewed session cookies: " + err.Error())
+				if err := store.Save(profile, saved); err != nil {
+					return tool.WebAccount{}, fmt.Errorf("web sign-in: save renewed session: %w", err)
 				}
 				return tool.WebAccount{AppleID: info.AppleID, TeamID: info.Provider.ID, TeamName: info.Provider.Name, Reused: true}, nil
 			}
+			if !errors.Is(err, websession.ErrExpired) {
+				if ctx.Err() != nil {
+					return tool.WebAccount{}, ctx.Err()
+				}
+				return tool.WebAccount{}, &tool.Error{
+					Code:    "login_check_failed",
+					Message: "could not check the saved session with Apple; no sign-in window opened",
+					Hint:    "check connectivity and try again later. This does not mean the session expired",
+				}
+			}
+		case !errors.Is(err, websession.ErrNoSession):
+			return tool.WebAccount{}, fmt.Errorf("web sign-in: load saved session: %w", err)
 		}
 		if !webHasDisplay() {
 			return tool.WebAccount{}, errors.New("no display for a browser window on this machine: ask the human to run `app-store-connect-mcp web login` in a terminal")
 		}
-		webNotify(keepaliveTitle, "A sign-in window is open: sign in to App Store Connect there")
+		webNotify(keepaliveTitle, "Sign in to App Store Connect. Leave the window open until it closes automatically.")
 		sess, err := webBrowserLogin(ctx, websession.BrowserLoginOptions{
 			ProfileDir: websession.BrowserProfileDir(stateDir, profile),
 			Log:        &lineWriter{fn: log},

@@ -4,6 +4,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [Sem
 
 ## [Unreleased]
 
+### Fixed
+
+- `web_login` now reports where sign-in stopped and distinguishes a missing tab from a lost browser connection. Leave the window open after your apps appear. It closes automatically once Apple confirms the session.
+- A failed connection to Apple no longer opens a sign-in window. After you sign in again, web tools can pick up the replacement session without waiting for automatic renewal.
+
 ## [0.32.3] - 2026-12-16
 
 ### Fixed

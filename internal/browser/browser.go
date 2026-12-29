@@ -22,9 +22,12 @@ import (
 // human (sign-in form, 2FA) or never finished signing in.
 var ErrInteractionRequired = errors.New("the human needs to sign in")
 
-// ErrClosed means the human closed the window (or the browser went away)
-// before sign-in finished.
-var ErrClosed = errors.New("browser closed before sign-in finished")
+// ErrClosed means the browser confirmed that the tracked sign-in tab is gone.
+var ErrClosed = errors.New("sign-in tab closed before completion")
+
+// ErrDisconnected means the browser connection was lost or stopped responding.
+// It does not imply that the human closed the sign-in tab.
+var ErrDisconnected = errors.New("lost connection to the browser before sign-in finished")
 
 // ErrProfileInUse means the dedicated profile is busy and cannot safely be reclaimed.
 var ErrProfileInUse = errors.New("sign-in window open, skipping: another browser is using the dedicated profile")
@@ -32,7 +35,10 @@ var ErrProfileInUse = errors.New("sign-in window open, skipping: another browser
 // signInHint is printed when the interactive window opens; %s is the browser.
 const signInHint = "Sign in in the %s window that just opened (a separate app-store-connect-mcp profile; your own browser profile is not touched). The window closes by itself when sign-in is done."
 
-const pollEvery = time.Second
+const (
+	pollEvery   = time.Second
+	readTimeout = 5 * time.Second
+)
 
 // Options configures the browser launch.
 type Options struct {
@@ -85,6 +91,9 @@ const SignInWait = 30 * time.Minute
 // polls until r.Check accepts the cookies. The browser is always closed
 // before Login returns.
 func Login(ctx context.Context, o Options, r Request) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	if r.StartURL == "" {
 		return Result{}, errors.New("browser: StartURL is required")
 	}
@@ -131,6 +140,9 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 		o.BinDir = defaultBinDir()
 	}
 	exe, name, note, err := resolveBrowser(ctx, o.BrowserPath, o.BinDir, logw)
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -152,29 +164,21 @@ func Login(ctx context.Context, o Options, r Request) (Result, error) {
 	}
 	_ = claim.Close()
 	claim = nil
-	if o.Headless {
-		v, err := chromedp.CallBrowser(bctx, cdpbrowser.GetVersion, cdp.Empty{})
-		if err != nil {
-			return Result{}, fmt.Errorf("browser: read version: %w", err)
-		}
-		if _, err := chromedp.Call(bctx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: headfulUA(v.UserAgent)}); err != nil {
-			return Result{}, fmt.Errorf("browser: set user agent: %w", err)
-		}
-	}
-
 	wctx, cancelW := context.WithDeadline(bctx, deadline)
 	defer cancelW()
-	s := &session{ctx: wctx, parent: ctx, headless: o.Headless, timeout: o.Timeout, name: name}
-	if t := chromedp.FromContext(bctx).Target; t != nil {
-		s.targetID = t.TargetID
+	s := &session{ctx: wctx, parent: ctx, headless: o.Headless, timeout: o.Timeout}
+	t := chromedp.FromContext(bctx).Target
+	if t == nil || t.TargetID == "" {
+		return Result{}, s.wrap(ErrDisconnected)
 	}
-	if _, err := chromedp.Call(s.ctx, page.Navigate, page.NavigateParams{URL: r.StartURL}); err != nil {
-		return Result{}, fmt.Errorf("browser: open sign-in page: %w", s.wrap(err))
+	s.targetID = t.TargetID
+	if err := s.open(r.StartURL); err != nil {
+		return Result{}, err
 	}
 	if !o.Headless {
 		fmt.Fprintf(logw, signInHint+"\n", name)
 	}
-	cs, err := s.poll(r)
+	cs, err := s.poll(r, chromedp.Targets, readCookies)
 	if err != nil {
 		return Result{}, err
 	}
@@ -204,34 +208,74 @@ type session struct {
 	headless bool
 	timeout  time.Duration
 	targetID target.ID
-	name     string // browser display name
 }
 
+// open navigates exactly once. A failed navigation is not permission to
+// create a new tab or repeat a sign-in request.
+func (s *session) open(url string) error {
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	if s.headless {
+		v, err := chromedp.CallBrowser(ctx, cdpbrowser.GetVersion, cdp.Empty{})
+		if err != nil {
+			return s.wrap(ErrDisconnected)
+		}
+		if _, err := chromedp.Call(ctx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: headfulUA(v.UserAgent)}); err != nil {
+			return s.wrap(ErrDisconnected)
+		}
+	}
+	if _, err := chromedp.Call(ctx, page.Navigate, page.NavigateParams{URL: url}); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return s.wrap(ErrDisconnected)
+		}
+		if _, _, err := s.page(chromedp.Targets); err != nil {
+			return err
+		}
+		return s.wrap(errors.New("browser: could not open the sign-in page"))
+	}
+	return s.wrap(nil)
+}
+
+type listTargets func(context.Context) ([]*target.Info, error)
+
 // poll runs the sign-in loop until Check accepts the cookies.
-func (s *session) poll(r Request) ([]Cookie, error) {
+func (s *session) poll(r Request, list listTargets, cookies func(context.Context) ([]*network.Cookie, error)) ([]Cookie, error) {
 	frames := newFrameRunner(s.ctx, r.FrameScript)
 	defer frames.close()
+	retryingCookies := false
 	for {
 		if err := s.sleep(); err != nil {
 			return nil, err
 		}
-		u, ok, err := s.location()
+		tab, infos, err := s.page(list)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
+		frames.run(infos)
+		ctx, cancel := context.WithTimeout(s.ctx, readTimeout)
+		raw, err := cookies(ctx)
+		cancel()
+		if ended := s.wrap(nil); ended != nil {
+			return nil, ended
 		}
-		frames.run()
-		cs, err := s.cookies(r.CookieDomain)
 		if err != nil {
-			return nil, err
-		}
-		done, err := decide(s.ctx, s.headless, u, cs, r)
-		if err != nil {
-			if s.ctx.Err() != nil || s.parent.Err() != nil {
-				return nil, s.wrap(err)
+			if errors.Is(err, context.Canceled) {
+				return nil, ErrDisconnected
 			}
+			// Start the retry with a fresh target list, not a stale URL.
+			if !retryingCookies {
+				retryingCookies = true
+				continue
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, ErrDisconnected
+			}
+			return nil, errors.New("browser: could not read sign-in cookies")
+		}
+		retryingCookies = false
+		cs := captureCookies(raw, r.CookieDomain)
+		done, err := decide(s.ctx, s.headless, tab.URL, cs, r)
+		if err := s.wrap(err); err != nil {
 			return nil, err
 		}
 		if done {
@@ -245,38 +289,45 @@ func (s *session) sleep() error {
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return nil
 	case <-s.ctx.Done():
-		return s.wrap(s.ctx.Err())
 	}
+	return s.wrap(nil)
 }
 
-// location reads the top-level page URL; ok=false on a transient error.
-func (s *session) location() (string, bool, error) {
-	res, err := chromedp.CallBrowser(s.ctx, target.GetTargetInfo, target.GetTargetInfoParams{TargetID: s.targetID})
-	if err == nil && res.TargetInfo != nil {
-		return res.TargetInfo.URL, true, nil
+// A successful GetTargets is authoritative for the original tab. Reuse its
+// snapshot for the URL and iframe list; never follow another page.
+func (s *session) page(list listTargets) (*target.Info, []*target.Info, error) {
+	for attempt := 0; ; attempt++ {
+		ctx, cancel := context.WithTimeout(s.ctx, readTimeout)
+		infos, err := list(ctx)
+		cancel()
+		if ended := s.wrap(nil); ended != nil {
+			return nil, nil, ended
+		}
+		if err == nil {
+			for _, t := range infos {
+				if t != nil && t.TargetID == s.targetID {
+					return t, infos, nil
+				}
+			}
+			return nil, nil, ErrClosed
+		}
+		// Retry a transient read once, on the same connection. chromedp
+		// can report a lost connection before it cancels s.ctx.
+		if attempt != 0 || errors.Is(err, context.Canceled) {
+			return nil, nil, ErrDisconnected
+		}
+		if err := s.sleep(); err != nil {
+			return nil, nil, err
+		}
 	}
-	if s.ctx.Err() != nil || s.parent.Err() != nil {
-		return "", false, s.wrap(err)
-	}
-	if s.targetGone() {
-		return "", false, ErrClosed
-	}
-	return "", false, nil
 }
 
 // Read the dedicated profile's cookies independent of the current redirect,
 // frame or path. Only allowed domains are exposed to the caller.
-func (s *session) cookies(allowed func(string) bool) ([]Cookie, error) {
-	res, err := chromedp.CallBrowser(s.ctx, storage.GetCookies, storage.GetCookiesParams{})
-	if err != nil {
-		if s.ctx.Err() == nil && s.parent.Err() == nil && s.targetGone() {
-			return nil, ErrClosed
-		}
-		return nil, fmt.Errorf("browser: read cookies: %w", s.wrap(err))
-	}
-	return captureCookies(res.Cookies, allowed), nil
+func readCookies(ctx context.Context) ([]*network.Cookie, error) {
+	res, err := chromedp.CallBrowser(ctx, storage.GetCookies, storage.GetCookiesParams{})
+	return res.Cookies, err
 }
 
 func captureCookies(cookies []*network.Cookie, allowed func(string) bool) []Cookie {
@@ -295,28 +346,9 @@ func captureCookies(cookies []*network.Cookie, allowed func(string) bool) []Cook
 	return out
 }
 
-// targetGone reports whether our tab (or the whole browser) has gone away.
-func (s *session) targetGone() bool {
-	if s.ctx.Err() != nil {
-		return false
-	}
-	res, err := chromedp.CallBrowser(s.ctx, target.GetTargets, target.GetTargetsParams{})
-	if err != nil {
-		return s.ctx.Err() == nil
-	}
-	for _, t := range res.TargetInfos {
-		if t.TargetID == s.targetID {
-			return false
-		}
-	}
-	return s.targetID != ""
-}
-
-// wrap maps context/browser errors to the package's errors.
+// wrap gives caller cancellation and sign-in timeouts precedence over a
+// simultaneous CDP failure (or a result returned after cancellation).
 func (s *session) wrap(err error) error {
-	if err == nil {
-		return nil
-	}
 	if s.parent.Err() != nil {
 		return s.parent.Err()
 	}
@@ -327,7 +359,7 @@ func (s *session) wrap(err error) error {
 		return fmt.Errorf("browser: timed out waiting for sign-in after %s: %w", s.timeout, context.DeadlineExceeded)
 	}
 	if s.ctx.Err() != nil {
-		return ErrClosed
+		return ErrDisconnected
 	}
 	return err
 }
